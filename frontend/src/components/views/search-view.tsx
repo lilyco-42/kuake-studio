@@ -270,7 +270,7 @@ export function SearchView({
   const usable = (h: SearchHit) => Boolean(h.path) && !h.path_partial;
 
   return (
-    <div className={cn("flex min-h-0 flex-1 flex-col", compact && "max-h-[46vh]")}>
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className={cn("border-b px-4", compact ? "py-2" : "py-3")}>
         <form onSubmit={submit} className="flex items-center gap-2">
           <div className="relative min-w-0 flex-1">

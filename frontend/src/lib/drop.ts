@@ -80,11 +80,24 @@ export async function collectDroppedFiles(dt: DataTransfer | null): Promise<Drop
     }
     return out;
   }
-  return Array.from(dt.files || []).map((f) => ({
-    relPath: safeSegment(f.name),
-    name: f.name,
-    file: f,
-  }));
+  return collectFromFileList(dt.files);
+}
+
+/**
+ * 点击「选择文件 / 选择文件夹」走同一条入队路径。
+ * 文件夹选择用 webkitdirectory，浏览器会在 File 上给 webkitRelativePath（含层级），
+ * 因此点击选择和拖拽一样保留目录结构。
+ */
+export function collectFromFileList(files: FileList | File[]): DroppedFile[] {
+  return Array.from(files).map((f) => {
+    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+    const segments = rel.split("/").filter(Boolean).map(safeSegment);
+    return {
+      relPath: segments.join("/") || safeSegment(f.name),
+      name: f.name,
+      file: f,
+    };
+  });
 }
 
 /** 后端把「目标已存在」包成 SKIPPED，再转成一个中文错误；这里识别为跳过而不是失败 */

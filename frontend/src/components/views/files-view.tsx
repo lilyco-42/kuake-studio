@@ -46,6 +46,7 @@ import { DropUpload } from "@/components/drop-upload";
 import { DecryptDialog } from "@/components/decrypt-dialog";
 import { fileIcon } from "@/components/file-icon";
 import { useRunner } from "@/lib/store";
+import { useUploadQueue } from "@/lib/upload-queue";
 import { formatBytes, formatTime, joinPath, relativeTime, splitPath } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { extractShareLinks } from "@/lib/share-links";
@@ -102,6 +103,7 @@ export function FilesView({
   onOpenShares?: () => void;
 }) {
   const { run, booted } = useRunner();
+  const { setDestDir } = useUploadQueue();
   const { t, lang } = useI18n();
   const [dir, setDir] = React.useState<DirState>({
     path: "/",
@@ -166,6 +168,18 @@ export function FilesView({
     if (initialSearchOpen && searchEnabled) setSearchOpen(true);
   }, [initialSearchOpen, searchEnabled]);
 
+  // 把当前浏览目录同步给全局拖拽队列：拖入文件就落到这一层。
+  React.useEffect(() => {
+    setDestDir(dir.path);
+  }, [dir.path, setDestDir]);
+
+  // 队列里有文件上传成功 → 刷新当前目录，让新文件立即出现。
+  React.useEffect(() => {
+    const onDone = () => void load(dir.path);
+    window.addEventListener("kuake-studio:upload-done", onDone);
+    return () => window.removeEventListener("kuake-studio:upload-done", onDone);
+  }, [dir.path, load]);
+
   const sorted = React.useMemo(() => {
     const items = [...dir.items];
     const factor = sort.dir === "asc" ? 1 : -1;
@@ -225,7 +239,7 @@ export function FilesView({
       : "";
 
   return (
-    <DropUpload dirPath={dir.path} onDone={() => void load(dir.path)}>
+    <DropUpload>
       {/* 工具条：面包屑 + 排序 + 新建/上传 */}
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
@@ -316,7 +330,7 @@ export function FilesView({
       </div>
 
       {searchOpen && searchEnabled ? (
-        <div className="min-h-0 flex-1 overflow-hidden border-b bg-muted/20">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-b bg-muted/20">
           <div className="flex items-center gap-2 px-4 pt-2 text-[11px] text-muted-foreground">
             <span className="truncate">{t("files.searchHint")}</span>
             <Button
@@ -372,8 +386,9 @@ export function FilesView({
         </div>
       ) : null}
 
-      <ScrollArea className="min-h-0 flex-1">
-        {dir.error ? (
+      {!(searchOpen && searchEnabled) ? (
+        <ScrollArea className="min-h-0 flex-1">
+          {dir.error ? (
           <div className="m-4 rounded-lg border border-destructive/40 bg-destructive/5 p-4">
             <p className="text-sm font-medium text-destructive">{t("common.readError")}</p>
             <p className="mt-1 break-all text-xs text-muted-foreground">{dir.error}</p>
@@ -529,8 +544,9 @@ export function FilesView({
               })}
             </tbody>
           </table>
-        )}
-      </ScrollArea>
+          )}
+        </ScrollArea>
+      ) : null}
 
       <CommandDialog
         open={dialog.kind === "create"}
