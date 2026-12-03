@@ -139,7 +139,7 @@ jobs:
           - name: linux-x64
             kind: desktop
             os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
           - name: macos-universal
             kind: desktop
             os: macos-latest
@@ -307,18 +307,24 @@ jobs:
       # ── Linux ───────────────────────────────────────────────────────
       - name: 构建（linux）
         if: matrix.name == 'linux-x64'
-        run: cargo build --release --locked --bin kuake-studio
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          AR_x86_64_unknown_linux_musl: ar
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          cargo build --release --locked --target x86_64-unknown-linux-musl --bin kuake-studio
 
       - name: 自检（linux）
         if: matrix.name == 'linux-x64'
         run: |
           set -euo pipefail
-          exe=target/release/kuake-studio
+          exe=target/x86_64-unknown-linux-musl/release/kuake-studio
           cmds=$($exe --schema | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
           echo "schema 命令数: $cmds"
           test "$cmds" -ge 19
 
-          KUAKE_STUDIO_NO_OPEN=1 KUAKE_STUDIO_PORT=8791 ./target/release/kuake-studio &
+          KUAKE_STUDIO_NO_OPEN=1 KUAKE_STUDIO_PORT=8791 "$exe" &
           pid=$!
           trap 'kill $pid 2>/dev/null || true' EXIT
           for i in $(seq 1 40); do
@@ -328,6 +334,9 @@ jobs:
           python3 -c 'import json; d=json.load(open("/tmp/boot.json")); assert d["name"]=="kuake-studio", d; print("boot ok:", d["name"], d["version"])'
           curl -sf http://127.0.0.1:8791/ | grep -q '<div id="root">'
           echo "首页 ok"
+          docker run --rm --network none -v "$PWD/$exe:/usr/local/bin/kuake-studio:ro" \
+            ubuntu:20.04 kuake-studio --schema > /tmp/kuake-studio-ubuntu20-schema.json
+          python3 -c 'import json; assert len(json.load(open("/tmp/kuake-studio-ubuntu20-schema.json"))) >= 19'
 
       - name: 打包（linux：tar.gz）
         if: matrix.name == 'linux-x64'
@@ -336,7 +345,7 @@ jobs:
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           stage="pkg/kuake-studio-$ver-linux-x64"
           mkdir -p "$stage"
-          cp target/release/kuake-studio "$stage/"
+          cp target/x86_64-unknown-linux-musl/release/kuake-studio "$stage/"
           cp README.md "$stage/"
           cp LICENSE "$stage/"
           cp assets/kuake-studio.desktop assets/kuake-studio-1024.png "$stage/"
@@ -856,6 +865,10 @@ jobs:
           {
             echo "夸克网盘客户端 $TAG：桌面三平台安装包 + Android APK + iOS / 鸿蒙进程内原生库。"
             echo
+            if [ -f "docs/releases/$TAG.md" ]; then
+              cat "docs/releases/$TAG.md"
+              echo
+            fi
             printf '%s\n' \
               '- Windows：`kuake-studio-*-windows-x64.zip`（解压即用）/ `*.msi`（安装包）' \
               '- Linux：`kuake-studio-*-linux-x64.tar.gz` 解压后运行一次 `./install.sh`（桌面图标 + 开机自启，双击即用）' \
