@@ -2,7 +2,7 @@
 # kuake-studio 一键安装（Linux / macOS）
 #
 #   curl -fsSL https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- v0.5.15     # 指定版本
+#   curl -fsSL .../install.sh | bash -s -- v0.5.20     # 指定版本
 #   ./install.sh --uninstall                          # 卸载入口（不动凭据与已下载文件）
 #
 # 做的事：识别系统 → 下载对应 Release 资产 → 用 SHA256SUMS 校验 → 交给包内安装器
@@ -37,14 +37,19 @@ case "$os" in
 esac
 
 if [ "$UNINSTALL" = 1 ]; then
-  if [ -x "$HOME/.local/opt/kuake-studio/install.sh" ]; then
-    "$HOME/.local/opt/kuake-studio/install.sh" --uninstall || true
+  if [ "$os" = "Darwin" ]; then
+    rm -rf "/Applications/kuake-studio.app" "$HOME/Applications/kuake-studio.app"
+    say "✓ 已卸载（凭据与已下载文件未动）"
+    exit 0
   fi
-  rm -rf "/Applications/kuake-studio.app" "$HOME/Applications/kuake-studio.app"
-  say "✓ 已卸载（凭据与已下载文件未动）"
-  exit 0
+  installed="$HOME/.local/opt/kuake-studio"
+  if [ -x "$installed/install.sh" ]; then
+    exec "$installed/install.sh" --uninstall
+  fi
+  # 旧版未保存包内安装器，下载并校验当前安装器后再卸载。
 fi
 
+command -v curl >/dev/null 2>&1 || die "需要 curl，请先安装"
 if [ -z "$TAG" ]; then
   TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
     | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
@@ -74,8 +79,9 @@ tar -xzf "$tmp/$pkg" -C "$tmp"
 dir="$tmp/kuake-studio-$ver-$suffix"
 
 if [ "$os" = "Linux" ]; then
-  (cd "$dir" && ./install.sh) || die "安装器执行失败"
-  say "✓ 已安装：应用菜单 / 桌面「夸克网盘」（服务 127.0.0.1:8787）"
+  args=()
+  [ "$UNINSTALL" = 0 ] || args+=(--uninstall)
+  (cd "$dir" && ./install.sh "${args[@]}") || die "安装器执行失败"
 else
   (cd "$dir" && ./install-macos.sh) || die "安装器执行失败"
   say "✓ 已安装到 /Applications（或 ~/Applications），Launchpad 可搜索「夸克网盘」"

@@ -33,7 +33,13 @@ DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
 [ -d "$DESKTOP_DIR" ] || DESKTOP_DIR="$USER_HOME/Desktop"
 [ -d "$DESKTOP_DIR" ] || DESKTOP_DIR="$USER_HOME/桌面"
 
-boot_ok() { curl -sf -o /dev/null "$URL/api/boot"; }
+boot_version() {
+  local boot
+  boot="$(curl --noproxy '*' --max-time 2 -fsS "${URL}api/boot")" || return 1
+  [[ "$boot" =~ \"name\"[[:space:]]*:[[:space:]]*\"kuake-studio\" ]] || return 1
+  [[ "$boot" =~ \"version\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
 
 # ── 旧版遗留：systemd --user 登录项 ────────────────────────────────────
 # 0.5.2–0.5.6 曾把 kuake-studio.service 装进 systemd --user 并链到
@@ -96,15 +102,23 @@ fi
 # ── 前置检查 ──────────────────────────────────────────────────────────
 [ -x "$BIN" ] || die "找不到 kuake-studio：请把本脚本放在解压出的 linux-x64 包目录里运行"
 [ -f "$SRC/dist/index.html" ] || die "找不到 dist/index.html：包不完整"
+[ "$SRC" != "$OPT" ] || die "请从解压出的发布包运行安装脚本"
 
 echo "→ 安装到 $OPT"
 require_curl
+help="$("$BIN" --help)" || die "安装包中的 kuake-studio 无法在本机运行"
+version="$(sed -n '1s/^kuake-studio \([^ ]*\) .*/\1/p' <<< "$help")"
+[ -n "$version" ] || die "无法读取安装包版本"
 cleanup_legacy_systemd
 if [ "$LEGACY_CLEANED" = 1 ]; then
   echo "→ 旧版 systemd --user 登录项已清理：开机自启现在只由 XDG 登录项控制"
 fi
 mkdir -p "$OPT" "$AUTOSTART_DIR" "$APPS" "$ICON_DIR" "$DESKTOP_DIR"
-cp -f "$BIN" "$OPT/kuake-studio"; chmod 755 "$OPT/kuake-studio"
+staged_bin="$(mktemp "$OPT/.kuake-studio.XXXXXX")"
+trap 'rm -f "$staged_bin"' EXIT
+install -m 755 "$BIN" "$staged_bin"
+mv -f "$staged_bin" "$OPT/kuake-studio"
+install -m 755 "${BASH_SOURCE[0]}" "$OPT/install.sh"
 rm -rf "$OPT/dist"; cp -r "$SRC/dist" "$OPT/dist"
 if [ -d "$SRC/icons" ]; then
   for f in "$SRC"/icons/*x*.png; do
@@ -125,7 +139,7 @@ cat > "$OPT/open.sh" <<'OPEN_EOF'
 set -u
 OPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 URL="http://127.0.0.1:8787/"
-boot_ok() { curl -sf -o /dev/null "$URL/api/boot"; }
+boot_ok() { curl --noproxy '*' --max-time 2 -fs -o /dev/null "${URL}api/boot"; }
 if ! boot_ok; then
   LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/kuake-studio"
   mkdir -p "$LOG_DIR"
@@ -181,12 +195,15 @@ Hidden=false
 EOF
 
 # ── 当场起一次（带托盘）；开机那次交给上面的 XDG 登录项 ──────────────
-(cd "$OPT" && setsid nohup ./kuake-studio --port "$PORT" --no-open >/dev/null 2>&1 < /dev/null &)
-ok=0
-for _ in $(seq 1 60); do boot_ok && { ok=1; break; }; sleep 0.25; done
-[ "$ok" = 1 ] || die "服务没能起来，可手动跑：$OPT/kuake-studio --port $PORT"
+running_version="$(boot_version 2>/dev/null || true)"
+if [ -n "$running_version" ] && [ "$running_version" != "$version" ]; then
+  echo "✓ 已安装 $version。当前运行 $running_version，请从托盘退出旧版，再打开「夸克网盘」。"
+  exit 0
+fi
+KUAKE_STUDIO_NO_OPEN=1 "$OPT/open.sh"
+[ "$(boot_version 2>/dev/null || true)" = "$version" ] || die "服务没能起来，可手动跑：$OPT/kuake-studio --port $PORT"
 
-echo "✅ 装好了：桌面双击「夸克网盘」即可使用（不用记 IP / 端口）"
+echo "✅ $version 已安装并运行：桌面双击「夸克网盘」即可使用"
 echo "   开机自启由托盘菜单「开机自启」控制（同一个 XDG 登录项）；只监听 127.0.0.1:8787"
 echo "   从 0.5.2–0.5.6 升级时已自动清理旧 systemd --user 登录项（也可单独跑 --cleanup-legacy-only）"
 echo "   卸载：./install.sh --uninstall"
