@@ -24,8 +24,11 @@ use sha1::Sha1;
 const PAN: &str = "https://pan.quark.cn";
 const DRIVE: &str = "https://drive-pc.quark.cn";
 const DRIVE_H: &str = "https://drive-h.quark.cn";
+const FILE_SORT: &str = "/1/clouddrive/file/sort";
+const FILE_DOWNLOAD: &str = "/1/clouddrive/file/download";
 const UA_PC: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 const UA_DL: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+const DESKTOP_DRIVE_VERSION: &str = "2.5.56";
 const UA_OSS: &str = "aliyun-sdk-js/1.0.0 Chrome 145.0.0.0 on Windows 10 64-bit";
 const PART_SIZE: usize = 4 * 1024 * 1024;
 /// 下载直链是临时签名：签名链接偶发 412/403，重新申请一条再试通常即成功。
@@ -152,6 +155,18 @@ fn clip_utf8(s: &str, max: usize) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+fn response_json(response: Response) -> Result<Value, AppError> {
+    let text = response
+        .text()
+        .map_err(|e| err(format!("读取响应失败：{e}")))?;
+    serde_json::from_str(&text).map_err(|_| {
+        err(format!(
+            "响应不是 JSON（前 400 字）：{}",
+            clip_utf8(&text, 400)
+        ))
+    })
 }
 
 /// 下载直链是夸克临时签名的：偶发 412（CDN 前置条件未命中）、403（登录态被拒/风控）、
@@ -430,10 +445,10 @@ impl Api {
         method: &str,
         url: Url,
         body: Option<&Value>,
-        long: bool,
+        user_agent: Option<&str>,
     ) -> Result<Response, AppError> {
-        let client = if long { &self.long } else { &self.http };
-        let mut req = client
+        let mut req = self
+            .http
             .request(
                 method
                     .parse::<reqwest::Method>()
@@ -448,6 +463,9 @@ impl Api {
             .header("Priority", "u=1, i")
             .header("Referer", "https://pan.quark.cn/list")
             .header("Origin", "https://pan.quark.cn");
+        if let Some(user_agent) = user_agent {
+            req = req.header(reqwest::header::USER_AGENT, user_agent);
+        }
         if let Some(b) = body {
             req = req
                 .header("Content-Type", "application/json")
@@ -508,16 +526,7 @@ impl Api {
         body: Option<&Value>,
     ) -> Result<Value, AppError> {
         let url = Self::url(base, ep, extra)?;
-        let text = self
-            .send(method, url, body, false)?
-            .text()
-            .map_err(|e| err(format!("读取响应失败：{e}")))?;
-        let v: Value = serde_json::from_str(&text).map_err(|_| {
-            err(format!(
-                "响应不是 JSON（前 400 字）：{}",
-                &text[..text.len().min(400)]
-            ))
-        })?;
+        let v = response_json(self.send(method, url, body, None)?)?;
         ensure(&v, ep)?;
         Ok(v)
     }
@@ -550,7 +559,7 @@ impl Api {
                 ("fetch_all_file", "1".to_string()),
                 ("fetch_risk_file_name", "1".to_string()),
             ];
-            let v = self.get("/1/clouddrive/file/sort", &extra)?;
+            let v = self.get(FILE_SORT, &extra)?;
             let data = data_of(&v)?;
             let list: Vec<Value> = data
                 .get("list")
@@ -645,7 +654,7 @@ impl Api {
             .append_pair("fr", "pc")
             .append_pair("platform", "pc");
         let text = self
-            .send("GET", u, None, false)?
+            .send("GET", u, None, None)?
             .text()
             .map_err(|e| err(format!("读取响应失败：{e}")))?;
         let v: Value = serde_json::from_str(&text).map_err(|_| {
@@ -1623,9 +1632,34 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+fn request_download(api: &Api, base: &str, fid: &str) -> Result<Value, AppError> {
+    let body = json!({ "fids": [fid] });
+    let web_url = Api::url(base, FILE_DOWNLOAD, &[])?;
+    let mut v = response_json(api.send("POST", web_url, Some(&body), None)?)?;
+    if v.get("code").map(as_str).as_deref() == Some("23018") {
+        // 网页通道的大小限制也会影响 SVIP。由夸克桌面通道重新判断是否签发直链。
+        let desktop_url = Api::url(
+            base,
+            FILE_DOWNLOAD,
+            &[
+                ("sys", "win32".into()),
+                ("ve", DESKTOP_DRIVE_VERSION.into()),
+                ("ut", String::new()),
+                ("guid", String::new()),
+            ],
+        )?;
+        let ua = format!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/{DESKTOP_DRIVE_VERSION} Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch"
+        );
+        v = response_json(api.send("POST", desktop_url, Some(&body), Some(&ua))?)?;
+    }
+    ensure(&v, FILE_DOWNLOAD)?;
+    Ok(v)
+}
+
 /// 向夸克申请一条下载直链（异步任务场景会轮询到 task 完成）。
 fn download_url_of(api: &Api, fid: &str) -> Result<String, AppError> {
-    let v = api.post("/1/clouddrive/file/download", &[], json!({ "fids": [fid] }))?;
+    let v = request_download(api, DRIVE, fid)?;
     let d = data_of(&v)?;
     let mut url = deep_get(&d, "download_url").map(as_str).unwrap_or_default();
     if url.is_empty() {
@@ -1670,7 +1704,7 @@ fn open_download(api: &Api, url: &str) -> Result<Response, AppError> {
 fn open_download_with_retry(
     ctx: &Context,
     first_url: &str,
-    mut reissue: impl FnMut() -> Result<String, AppError>,
+    mut reissue: impl FnMut(reqwest::StatusCode) -> Result<String, AppError>,
     mut open: impl FnMut(&str) -> Result<Response, AppError>,
 ) -> Result<Response, AppError> {
     let mut attempt = 1u32;
@@ -1695,13 +1729,36 @@ fn open_download_with_retry(
                 return Err(AppError::Cancelled);
             }
             std::thread::sleep(Duration::from_millis(delay_ms));
+            if ctx.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
             attempt += 1;
             // 签名链接短时内复用，大概率继续 412/403，必须重新申请。
-            url = reissue()?;
+            url = reissue(st)?;
             continue;
         }
         return Err(download_http_error(st, &body));
     }
+}
+
+fn reissue_download(
+    ctx: &Context,
+    api: &Api,
+    fid: &str,
+    status: reqwest::StatusCode,
+) -> Result<String, AppError> {
+    if status == reqwest::StatusCode::FORBIDDEN {
+        // 根目录的一条列表请求即可接收 Set-Cookie 中轮换的 __puus。
+        let query = [
+            ("pdir_fid", "0".into()),
+            ("_page", "1".into()),
+            ("_size", "1".into()),
+        ];
+        if api.get(FILE_SORT, &query).is_err() {
+            ctx.log(LogLevel::Warn, "夸克下载会话刷新失败，继续申请新链接");
+        }
+    }
+    download_url_of(api, fid)
 }
 
 fn cmd_download(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppError> {
@@ -1737,7 +1794,7 @@ fn cmd_download(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppE
     let mut resp = open_download_with_retry(
         ctx,
         &first_url,
-        || download_url_of(api, &e.fid),
+        |status| reissue_download(ctx, api, &e.fid, status),
         |url| open_download(api, url),
     )?;
     let mut f = std::fs::File::create(&local)?;
@@ -2558,6 +2615,80 @@ mod tests {
     }
 
     #[test]
+    fn download_retries_web_size_limit_with_desktop_request() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let denied =
+            r#"{"status":400,"code":23018,"message":"download file size limit[52428800]"}"#;
+        let granted =
+            r#"{"status":200,"code":0,"data":[{"download_url":"https://example.test/file"}]}"#;
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, reply) in [("400 Bad Request", denied), ("200 OK", granted)] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line.to_ascii_lowercase());
+                }
+                let body_len = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                let mut body = vec![0; body_len];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"fids":["fid"]})
+                );
+                requests.push(headers);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        let http = Client::builder()
+            .user_agent(UA_PC)
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let api = Api {
+            http: http.clone(),
+            long: http,
+            cookie: std::sync::Mutex::new("__puus=test".into()),
+        };
+
+        let result = request_download(&api, &base, "fid").unwrap();
+        assert_eq!(
+            result["data"][0]["download_url"],
+            "https://example.test/file"
+        );
+        let requests = server.join().unwrap();
+        assert!(!requests[0].contains("sys=win32"));
+        assert!(requests[1].contains("sys=win32"));
+        assert!(requests[1].contains(&format!("ve={DESKTOP_DRIVE_VERSION}")));
+        assert!(requests[1].contains(&format!("quark-cloud-drive/{DESKTOP_DRIVE_VERSION}")));
+    }
+
+    #[test]
     fn download_retry_reissues_url_after_412_and_streams_ok() {
         use std::io::{Read as _, Write as _};
         use std::net::TcpListener;
@@ -2602,7 +2733,8 @@ mod tests {
         let mut resp = open_download_with_retry(
             &ctx,
             &format!("http://{addr}/first"),
-            move || {
+            move |status| {
+                assert_eq!(status, reqwest::StatusCode::PRECONDITION_FAILED);
                 reissues_cli.fetch_add(1, Ordering::SeqCst);
                 Ok(second.clone())
             },

@@ -19,7 +19,7 @@ curl -fsSL https://github.com/lilyco-42/kuake-studio/releases/latest/download/in
 指定版本：
 
 ```bash
-curl -fsSL https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.sh | bash -s -- v0.5.19
+curl -fsSL https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.sh | bash -s -- v0.5.20
 ```
 
 卸载（不动凭据与已下载文件）：
@@ -38,7 +38,7 @@ irm https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.p
 
 ```powershell
 irm https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.ps1 -OutFile install.ps1
-.\install.ps1 -Version v0.5.19
+.\install.ps1 -Version v0.5.20
 ```
 
 安装位置：`%LOCALAPPDATA%\Programs\kuake-studio`，并创建开始菜单 + 桌面「夸克网盘」快捷方式。
@@ -60,6 +60,7 @@ irm https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.p
 | Android | `*-android.apk` | 点安装 |
 | iOS / 鸿蒙 | `*-ios-arm64.tar.gz` / `*-ohos-arm64.tar.gz` | 给宿主 App 链接的静态库 + C 头，**不是可安装 App** |
 
+从 v0.5.20 起，Linux x86_64 发布包使用静态 musl 构建，兼容 Ubuntu 20.04。
 Linux 图标会装到 `~/.local/share/icons/hicolor/{48,64,128,256,512,1024}/apps/kuake-studio.png`；
 卸载时由 `install.sh --uninstall` 一并清理。
 
@@ -108,11 +109,9 @@ Windows：删除 `%LOCALAPPDATA%\Programs\kuake-studio` 与开始菜单/桌面�
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 下载 `403 auth expired`，距上次成功很久 | Cookie 失效 | 「账号」页重新扫码 |
-| 下载 `403 auth expired`，距上次成功只有几秒 | 夸克对短时间重复下载的风控 | 客户端自动退避 3s → 6s → 12s 重试；仍失败等 30 秒 |
-| 下载 `403 auth miss` | Cookie 缺 `__puus` | v0.5.13 起自动从 `Set-Cookie` 补全并写回 `.env`，重开一次下载即可 |
+| 下载 `403 auth expired` 或 `403 auth miss` | 下载服务器拒绝了当前会话 | v0.5.20 起自动刷新会话并申请新链接。多次失败时在「账号」页重新扫码 |
 | 下载 `412 Precondition Failed` | 直链被 CDN 临时拒绝 | 客户端自动重新申请直链（1.5s → 3s → 6s） |
-| `23018 download file size limit` | 账号对单文件下载大小有上限 | 开通/升级会员，或先下较小文件 |
+| `23018 download file size limit` | 当前下载通道限制文件大小，SVIP 也可能受影响 | v0.5.20 起自动改用桌面通道申请链接；仍遇到限制时用夸克官方桌面客户端重试 |
 | `Unauthorized: bad token` | 服务重启换了 CSRF token，页面还是旧 token | v0.5.13 起前端自动重新握手并重试；旧页面刷新一次 |
 | 页面一直「执行中」 | 命令线程异常或终态丢失 | v0.5.13 起会补发明确错误；仍复现则看日志文件 |
 
