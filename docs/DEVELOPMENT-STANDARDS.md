@@ -34,6 +34,12 @@
   `/api/commercial/activate` `/api/commercial/deactivate` `/api/commercial/refresh`。
 - CSP 默认 `default-src 'self'`；图与推送**全走同源**，不为任何外部域名开 `img-src` / `connect-src`。
 
+### 大文件下载
+
+原生后端先申请网页下载链接。收到夸克业务错误 `23018` 时，用桌面通道重试一次，由服务端判断是否签发链接。小文件沿用网页通道。
+下载回调遇到登录态相关的 HTTP 403 时，现有退避流程先发送最小的目录列表请求，吸收服务端轮换的 `__puus`，然后申请新链接。
+回退到外部 Kuake CLI 时，Studio 传入规整后的绝对目标目录，兼容用户输入的 `./目录`。
+
 ## 4. 商业化与赞助（v0.5.11 新增）
 
 - `src/commercial.rs` 是纯 Rust 核心（不依赖 axum/tokio），桌面 / 移动 / 鸿蒙 FFI 共用。

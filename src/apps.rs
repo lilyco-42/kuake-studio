@@ -178,20 +178,23 @@ fn run_download(app: &Download, ctx: &Context) -> Result<serde_json::Value, AppE
     let dest = download_dest(app.dest.as_ref());
     // kuake 对「不存在的 dest」会当成文件名直接写出去（于是得到一个叫 dl 的文件而不是 dl/ 目录）。
     // 本命令把 dest 声明为「目录」，就自己先把它建出来，语义才不会漂。
-    argv.push(prepare_dest_dir(&dest)?.to_string_lossy().to_string());
+    let dest = std::path::absolute(prepare_dest_dir(&dest)?)?;
+    argv.push(dest.to_string_lossy().into_owned());
     let v = kuake::run(ctx, &argv).map_err(download_error_hint)?;
     finish(ctx, t, v)
 }
 
 /// 夸克服务端的下载限制错误，翻译成用户能照做的提示。
-/// 23018 = 文件大小超出当前账号允许的下载上限（免费/普通会员常见）。
+/// 23018 = 当前下载通道拒绝此文件大小，网页通道也可能限制 SVIP。
 fn download_error_hint(e: AppError) -> AppError {
     let msg = e.to_string();
-    if msg.contains("download file size limit") || msg.contains("23018") {
+    if msg.contains("download file size limit")
+        || msg.contains("23018")
+        || msg.contains("超过文件下载大小限制")
+    {
         return AppError::Runtime(
-            "下载失败：夸克服务端拒绝（错误码 23018 · 文件大小超出当前账号的下载上限）。\
-             这是夸克账号侧的限制，不是客户端问题：可到夸克 App 开通/升级会员后重试，\
-             或先下载同目录里较小的文件。"
+            "下载失败：夸克当前下载通道拒绝了这个文件的大小（错误码 23018）。\
+             请用夸克官方桌面客户端重试同一文件。"
                 .to_string(),
         );
     }
@@ -1285,7 +1288,7 @@ mod dest_tests {
         let e = download_error_hint(AppError::Runtime(raw.to_string()));
         let msg = format!("{e}");
         assert!(msg.contains("23018"), "{msg}");
-        assert!(msg.contains("会员"), "{msg}");
+        assert!(msg.contains("官方桌面客户端"), "{msg}");
         assert!(!msg.contains("download file size limit"), "{msg}");
     }
 
