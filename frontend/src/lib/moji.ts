@@ -6,34 +6,24 @@
  * 后端进程重启换令牌后由 `withReaderToken` 自动补一次握手。
  */
 import { boot, getToken } from "@/lib/api";
+import type { components } from "./reader-api.types";
 
-export type Kind = "comic" | "music";
+/**
+ * 全部字段类型来自 `reader-api.types.ts`——那是 `specs/openapi.json` 的产物，
+ * 而 `specs/openapi.json` 由 Rust 侧的类型派生（`cargo run -p moji-reader-core
+ * --features openapi --example dump_openapi`）。改后端不用改这里，跑一次
+ * `bun run api:types` 就同步了。
+ */
+type Schemas = components["schemas"];
 
-export interface Book {
-  id: string;
-  title: string;
-  pages: number;
-  kind: Kind;
-}
-
-export interface Progress {
-  book: string;
-  page: number;
-  updated_at: number;
-}
-
-export interface ShelfBody {
-  books: Book[];
-  progress: Progress[];
-}
-
-export interface CacheBody {
-  pages: number;
-  total: number;
-  offline: boolean;
-  used_bytes: number;
-  max_bytes: number;
-}
+export type Kind = Schemas["Kind"];
+export type Book = Schemas["Book"];
+export type Progress = Schemas["Progress"];
+export type ShelfBody = Schemas["BooksBody"];
+export type CacheBody = Schemas["CacheBody"];
+export type ProgressBody = Schemas["ProgressBody"];
+export type SwapStateView = Schemas["SwapStateView"];
+export type SwapSdpIn = Schemas["SwapSdp"];
 
 async function readerFetch(path: string, init?: RequestInit): Promise<Response> {
   const send = () =>
@@ -143,19 +133,12 @@ export async function putCachePage(book: string, page: number, bytes: number): P
   );
 }
 
-/** P2P 会话状态（后端每次被轮询都会驱动一次 socket）。 */
-export interface SwapState {
-  connected: boolean;
-  channel: boolean;
-  wants: number;
-  served: number;
-  inbox: { book: string; page: number; mime: string; bytes: number }[];
-  log: string[];
-}
+/** P2P 会话状态（后端每次被轮询都会驱动一次 socket）。字段同样来自契约。 */
+export type SwapState = SwapStateView;
 
 /** 生成邀请（offer 文本），交给对端。 */
 export async function swapOffer(): Promise<string> {
-  const r = await jsonOrThrow<{ sdp: string }>(
+  const r = await jsonOrThrow<SwapSdpIn>(
     await readerFetch("/api/reader/swap/offer", { method: "POST" }),
   );
   return r.sdp;
@@ -163,7 +146,7 @@ export async function swapOffer(): Promise<string> {
 
 /** 接受邀请：吃对端的 offer，回一段 answer 文本。 */
 export async function swapAnswer(offer: string): Promise<string> {
-  const r = await jsonOrThrow<{ sdp: string }>(
+  const r = await jsonOrThrow<SwapSdpIn>(
     await readerFetch("/api/reader/swap/answer", {
       method: "POST",
       body: JSON.stringify({ sdp: offer }),

@@ -74,7 +74,7 @@ docs/                  PROTOCOL / READER / ELECTRON / CRATES / DEVELOPMENT-STAND
 ## 3. 硬性规则（违反即返工）
 
 1. **不往 `/tmp` 写大文件**。本机 `/tmp` 是 12G tmpfs（内存盘），写满会导致所有 shell 起不来。产物落 `<workspace>/tmp/` 或 `/var/tmp`。见工作区 `AGENTS.md` 事故记录。
-2. **测试即验收**。新功能必须带单测；只写实现不写测试的提交视为未完成。当前基线：根包 96+4、`kuake-protocol` 8（`--features ffi` 11）、`moji-reader-core` 14 / `store` 9 / `library` 6 / `http` 12 / `p2p` 8 / 全开 44、workspace 全量 152。
+2. **测试即验收**。新功能必须带单测；只写实现不写测试的提交视为未完成。当前基线：根包 96+4、`kuake-protocol` 8（`--features ffi` 11）、`moji-reader-core` 14 / `store` 9 / `library` 6 / `http` 12 / `p2p` 8 / 全开 44 / 再开 `openapi` 47、workspace 全量 152。
 3. **不引 JVM、不引 Tauri**。理由见第 6 节——这两条是架构决定，不是偏好。
 4. **错误要有类型**。用枚举（`ParseError` / `ReaderError`），不要 `String` 到处传；HTTP 层用 `IntoResponse` 统一映射 400/404。
 5. **入参严格**。反序列化一律 `#[serde(deny_unknown_fields)]`；数字参数越界返回 400，**不做静默夹取**。
@@ -166,11 +166,13 @@ docs/                  PROTOCOL / READER / ELECTRON / CRATES / DEVELOPMENT-STAND
 | 落盘 schema / 查询 | `crates/moji-reader-core/src/store.rs`（改表结构要升 `SCHEMA_VERSION` 并补迁移） |
 | 缓存淘汰策略 | `crates/moji-reader-core/src/lib.rs` 的 `Cache::plan_evict` |
 | 换书会话状态 | 同文件的 `SwapSession`（七状态机，非法转移必须报 `BadTransition`） |
-| HTTP 契约 | `crates/moji-reader-core/src/http.rs` |
+| HTTP 契约 | `crates/moji-reader-core/src/http.rs`（改完必须重导 `specs/openapi.json`，见 §10） |
+| OpenAPI 契约本体 | `crates/moji-reader-core/src/openapi.rs`（路径/ schema 清单 + 漂移测试） |
+| 前端接口类型 | `frontend/src/lib/reader-api.types.ts`（**生成物，不要手改**） |
 | P2P 会话 / 帧拼装 | `crates/moji-reader-core/src/p2p.rs`（`Peer::drive`、`FrameAssembler`、`swap` 五路由在 http.rs） |
 | 阅读器路由挂载 / 库位置 | `src/server.rs` 的 `build_reader_router()` + `moji_home()` |
 | 阅读器前端（书架/阅读/预取） | `frontend/src/components/views/moji-view.tsx` + `frontend/src/lib/moji.ts` |
-| 阅读器文案 | `frontend/src/lib/i18n-dict.ts` 的 `moji.*`（漂移守卫会查） |
+| 阅读器文案 | `frontend/locales/messages.toml` 的 `moji.*`（`i18n-dict.ts` 是生成物） |
 | CBZ 页序 / id 规则 | `crates/moji-reader-core/src/library.rs` 的 `natural_key()` / `book_id_from_path()` |
 | 壳的行为（窗口/深链/外链） | `apps/moji-electron/src/main.js` |
 | Windows 安装与协议注册 | `wix/main.wxs` |
@@ -226,3 +228,18 @@ docs/                  PROTOCOL / READER / ELECTRON / CRATES / DEVELOPMENT-STAND
 - 模拟器验证端口别用 8787 本机直接 curl（桌面实例常常已经占着），用 `adb forward tcp:38787 tcp:8787` 换个本机端口。
 - 打包后冒烟必须换端口或让壳自动挑：本机 8787 常被另一个实例占着，后端 bind 失败而窗口照连 8787，表现是 `/api/reader/shelf` 返回 HTML、`reader.ok=false`（看着像路由没挂，其实是连错进程）。
 - `tools/pack-linux.sh` 拷 Electron 时要保持 `resources/app/src/main.js` 的层级：`package.json` 的 `main` 指向 `src/main.js`，平铺拷过去只会报 `Cannot find module …/resources/app/src/main.js`。
+
+---
+
+## 10. 接口契约（OpenAPI 3.1）
+
+后端路由由类型派生契约，前端从契约生成类型，中间不留手写 wiki：
+
+```bash
+cargo run -q -p moji-reader-core --features openapi --example dump_openapi > specs/openapi.json
+cd frontend && bun run api:types     # = openapi-typescript ../specs/openapi.json -o src/lib/reader-api.types.ts
+```
+
+- 快照与代码不一致 → Rust 测试 `committed_spec_is_up_to_date` 红；CI 的 `OpenAPI 契约快照一致` 步骤也 diff。
+- 生成物与快照不一致 → `bun run api:check` 红（桌面 job 的「构建前端」里跑）。
+- `openapi` 是编译期 feature：桌面二进制带 `GET /openapi.json`，移动端静态库不编 utoipa。

@@ -60,6 +60,16 @@ jobs:
       - name: cargo test
         run: cargo test --locked
 
+      - name: cargo test（阅读器含 OpenAPI 契约）
+        run: cargo test --locked -p moji-reader-core --features openapi
+
+      # 契约快照过期 = 前端生成的类型过期，在 CI 里直接红掉
+      - name: OpenAPI 契约快照一致
+        run: |
+          set -euo pipefail
+          cargo run -q -p moji-reader-core --features openapi --example dump_openapi > "$RUNNER_TEMP/openapi.json"
+          diff -u specs/openapi.json "$RUNNER_TEMP/openapi.json"
+
       # 移动 / 鸿蒙用 --no-default-features：不编 axum/tokio，只留核心库 + C ABI
       - name: cargo test（无 desktop 特性）
         run: cargo test --locked --no-default-features --lib
@@ -194,6 +204,7 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun run test
+          bun run api:check
           bun run build
 
       # ── Windows ─────────────────────────────────────────────────────
@@ -776,6 +787,7 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun run test
+          bun run api:check
           bun run build
 
       - name: 环境自检（NDK / build-tools / JDK）

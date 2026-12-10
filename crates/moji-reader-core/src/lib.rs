@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------- 错误
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum ReaderError {
     #[error("书架里没有这本书：{0}")]
     UnknownBook(String),
@@ -46,6 +47,7 @@ pub enum ReaderError {
 
 /// 一本书的元数据。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Book {
     pub id: Id,
     pub title: String,
@@ -56,6 +58,7 @@ pub struct Book {
 /// 内容类型（决定阅读器的渲染器）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Kind {
     Comic,
     Music,
@@ -63,6 +66,7 @@ pub enum Kind {
 
 /// 阅读进度。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Progress {
     pub book: Id,
     pub page: u32,
@@ -208,6 +212,7 @@ impl ReaderConfig {
 
 /// 一条已缓存页。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CacheEntry {
     pub book: Id,
     pub page: u32,
@@ -307,6 +312,7 @@ impl Cache {
 /// 交换会话状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum SwapState {
     /// 还没开始协商
     Idle,
@@ -327,6 +333,7 @@ pub enum SwapState {
 /// 驱动状态机的事件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum SwapEvent {
     /// 本端发起 offer
     Offer,
@@ -624,6 +631,8 @@ mod tests {
 /// 时，规则不需要重写，也不会出现「桌面和手机判断不一致」。
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "openapi")]
+pub mod openapi;
 
 #[cfg(test)]
 mod swap_policy_tests {

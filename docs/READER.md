@@ -320,3 +320,34 @@ P2P      → POST /api/reader/swap/offer 在设备上直接给出 str0m SDP（o=
    （实测点了二维码直接进了 weixin.qq.com，返回键已经回不到书架）。
 2. **导入路径只能落在应用自己的外部目录**。`/sdcard/Download/` 会被 scoped storage 挡掉
    （`Permission denied (os error 13)`），`/sdcard/Android/data/<pkg>/files/` 才是本进程可读可写的落点。
+
+## 接口契约：OpenAPI 3.1（`openapi` feature）
+
+路由之前只有手写文档，前端照 wiki 猜字段。现在契约由 Rust 类型派生：
+
+```
+GET /openapi.json          # 3.1，13 条路径 / 22 个 schema，字段带类型与注释
+```
+
+链路是单向的，任何一环漂移都会被门禁拦住：
+
+```
+Rust handler + #[utoipa::path] ──derive──▶ specs/openapi.json ──openapi-typescript──▶ frontend/src/lib/reader-api.types.ts
+                                    ↑ 快照必须与代码一致                     ↑ 生成物必须与快照一致
+```
+
+```bash
+# 改完后端：重新导出快照（CI 会 diff 它，过期就红）
+cargo run -q -p moji-reader-core --features openapi --example dump_openapi > specs/openapi.json
+# 改完后端或快照：重新生成前端类型
+cd frontend && bun run api:types    # = bunx openapi-typescript ../specs/openapi.json -o src/lib/reader-api.types.ts
+```
+
+`frontend/src/lib/moji.ts` 不再手写接口：`Book` / `CacheBody` / `SwapStateView` 等全部是
+`components["schemas"][...]` 的别名，后端加字段前端立刻看见。
+
+`openapi` 是**编译期**开关（`openapi = ["http", "sqlite", "p2p", "dep:utoipa", "kuake-protocol/openapi"]`）：
+
+- 桌面二进制默认带（`GET /openapi.json` 可用）；
+- `--no-default-features --lib`（Android/iOS/OHOS 静态库）不编 utoipa，体积零增长；
+- 契约里 `Id` 出现在 schema 上，是 `kuake-protocol` 的 `openapi` feature 把它导出的 newtype。
