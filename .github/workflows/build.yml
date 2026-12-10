@@ -838,6 +838,142 @@ jobs:
           retention-days: 14
 
   # ── 打标签时发布到 Releases ──────────────────────────────────────────
+  # ── Electron 壳：真安装包（AppImage / NSIS exe）───────────────────
+  # 上面 package 出的是「Rust 二进制 + 便携 zip / WiX MSI」；这里出的是带 Electron
+  # 运行时的壳版本（统一 kuake:// 深链、自动拉起后端）。两套并存：轻量版给老用户，
+  # 壳版给要被浏览器/系统当成「一个应用」的场合。
+  electron-linux:
+    name: electron-linux-appimage
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: electron-linux
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: 前端依赖切到官方源
+        run: |
+          node -e '
+            const fs = require("fs");
+            for (const f of ["frontend/bun.lock", "frontend/bunfig.toml"]) {
+              if (!fs.existsSync(f)) continue;
+              const s = fs.readFileSync(f, "utf8")
+                .replaceAll("https://registry.npmmirror.com/", "https://registry.npmjs.org/");
+              fs.writeFileSync(f, s);
+            }'
+
+      - name: 构建前端
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: 构建后端（musl，静态链接）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          cargo build --release --locked --bin kuake-studio --target x86_64-unknown-linux-musl
+          # electron-builder 读的是 target/release（不带 target 三元组），这里对齐一下
+          mkdir -p target/release
+          cp target/x86_64-unknown-linux-musl/release/kuake-studio target/release/kuake-studio
+
+      - name: 打 AppImage
+        working-directory: apps/moji-electron
+        run: |
+          npm ci --no-audit --no-fund
+          npx electron-builder --linux AppImage
+
+      - name: 冒烟（真跑打好的 AppImage）
+        run: |
+          sudo apt-get install -y -qq xvfb
+          cd apps/moji-electron
+          rm -rf "$RUNNER_TEMP/moji-home" && mkdir -p "$RUNNER_TEMP/moji-home"
+          # 打包后的二进制会把未知开关当参数错，所以用环境变量触发冒烟
+          env -u ELECTRON_RUN_AS_NODE HOME="$RUNNER_TEMP/moji-home" MOJI_SMOKE=1 \
+            xvfb-run -a ./dist/linux-unpacked/moji-electron | tee "$RUNNER_TEMP/smoke.log"
+          grep -q '"hasBridge":true' "$RUNNER_TEMP/smoke.log"
+          grep -q '"ok":true' "$RUNNER_TEMP/smoke.log"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moji-appimage
+          path: apps/moji-electron/dist/*.AppImage
+
+  electron-windows:
+    name: electron-windows-nsis
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: electron-windows
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: 前端依赖切到官方源
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            for (const f of ["frontend/bun.lock", "frontend/bunfig.toml"]) {
+              if (!fs.existsSync(f)) continue;
+              const s = fs.readFileSync(f, "utf8")
+                .replaceAll("https://registry.npmmirror.com/", "https://registry.npmjs.org/");
+              fs.writeFileSync(f, s);
+            }'
+
+      - name: 构建前端
+        working-directory: frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: 构建后端
+        run: cargo build --release --locked --bin kuake-studio
+
+      - name: 打 NSIS 安装包（.exe）
+        working-directory: apps/moji-electron
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          # Windows 上后端叫 kuake-studio.exe，extraResources 的 from/to 都要带后缀
+          npx electron-builder --win nsis \
+            -c.extraResources[0].from=../../target/release/kuake-studio.exe \
+            -c.extraResources[0].to=kuake-studio.exe
+
+      - name: 冒烟（解包后的壳能拉起后端）
+        working-directory: apps/moji-electron
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:MOJI_SMOKE = "1"
+          $env:MOJI_BACKEND = (Resolve-Path "../../target/release/kuake-studio.exe")
+          $out = & ".\dist\win-unpacked\moji.exe" 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch '"hasBridge":true') { throw "冒烟失败：桥没注入" }
+          if ($out -notmatch '"ok":true') { throw "冒烟失败：阅读器接口不通" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moji-nsis
+          path: apps/moji-electron/dist/*.exe
+
   release:
     name: release
     needs: [package, android-apk, ios-arm64]

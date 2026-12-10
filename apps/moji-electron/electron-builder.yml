@@ -12,6 +12,10 @@ extraResources:
   - from: ../../target/release/kuake-studio
     to: kuake-studio
     filter: ["**/*"]
+  # 前端 dist 必须随包：后端按「可执行文件旁边的 dist/」找静态资源
+  - from: ../../frontend/dist
+    to: dist
+    filter: ["**/*"]
 win:
   target:
     - nsis
