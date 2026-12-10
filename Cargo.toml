@@ -20,12 +20,7 @@ desktop = [
     "dep:winreg",
     "dep:objc2-core-foundation",
     "dep:objc2-app-kit",
-    # moji 阅读器：本机 /api/reader/* 路由 + SQLite 书架落盘（同一份内核，三端共用）
-    "dep:moji-reader-core",
   ]
-# P2P 换页（str0m / WebRTC DataChannel）。桌面默认带上；移动端按需显式开。
-p2p = ["dep:moji-reader-core", "moji-reader-core/p2p"]
-
 [[bin]]
 name = "kuake-studio"
 path = "src/main.rs"
@@ -54,7 +49,6 @@ lilyco = { git = "https://github.com/lilyco-42/lilyco", rev = "3f5ce094a893bd22d
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 阅读器内核（桌面宿主把它的路由并进本机 axum；http+sqlite 两个 feature 都开）
-moji-reader-core = { path = "crates/moji-reader-core", features = ["http", "sqlite", "p2p", "openapi"], optional = true }
 # 自建 Web 宿主（仅 desktop 特性）：不复用 lilyco-gui 的页面，只借执行/取消/进度语义
 axum = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"], optional = true }
@@ -108,5 +102,6 @@ embed-resource = "3"
 # 避免把它们的编译前提带进 CI 主链。
 [workspace]
 resolver = "2"
-members = ["crates/kuake-protocol", "crates/moji-reader-core"]
-exclude = ["crates/kc-backup", "crates/kcrypt-wasm", "apps/moji-electron"]
+# 阅读器（moji）已拆成独立仓库：https://github.com/lilyco-42/moji
+members = []
+exclude = ["crates/kc-backup", "crates/kcrypt-wasm"]

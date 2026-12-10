@@ -1,6 +1,5 @@
 import * as React from "react";
 import {
-  BookOpen,
   Cloud,
   FolderTree,
   Info,
@@ -22,7 +21,6 @@ import { StartupDialog } from "@/components/commercial/startup-dialog";
 import { AboutView } from "@/components/views/about-view";
 import { AccountView } from "@/components/views/account-view";
 import { FilesView } from "@/components/views/files-view";
-import { MojiView } from "@/components/views/moji-view";
 import { RecycleView } from "@/components/views/recycle-view";
 import { SharesView } from "@/components/views/shares-view";
 import { Badge } from "@/components/ui/badge";
@@ -33,11 +31,11 @@ import { useRunner } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { ZOOM_STEP, applyZoom, clampZoom, readZoom, resetZoom } from "@/lib/zoom";
 
-type Tab = "files" | "shares" | "recycle" | "moji" | "account" | "about";
+type Tab = "files" | "shares" | "recycle" | "account" | "about";
 
 function readHash(): Tab {
   const h = location.hash.replace(/^#/, "");
-  return h === "shares" || h === "recycle" || h === "moji" || h === "account" || h === "about"
+  return h === "shares" || h === "recycle" || h === "account" || h === "about"
     ? h
     : "files";
 }
@@ -46,7 +44,6 @@ const NAV: { id: Tab; label: string; icon: React.ComponentType<{ className?: str
   { id: "files", label: "文件", icon: FolderTree },
   { id: "shares", label: "分享", icon: Link2 },
   { id: "recycle", label: "回收站", icon: Trash2 },
-  { id: "moji", label: "漫画", icon: BookOpen },
   { id: "account", label: "账号", icon: User },
   { id: "about", label: "关于 / 赞助", icon: Heart },
 ];
@@ -312,8 +309,6 @@ export default function App() {
             <SharesView schemas={schemas} />
           ) : tab === "recycle" ? (
             <RecycleView />
-          ) : tab === "moji" ? (
-            <MojiView />
           ) : tab === "account" ? (
             <AccountView />
           ) : (

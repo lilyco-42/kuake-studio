@@ -9,9 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun run i18n:gen && bun test",
     "i18n:gen": "bun run tools/gen-i18n.ts",
-    "i18n:check": "bun run tools/gen-i18n.ts && git diff --exit-code -- src/lib/i18n-dict.ts",
-    "api:types": "bunx openapi-typescript ../specs/openapi.json -o src/lib/reader-api.types.ts",
-    "api:check": "bun run api:types && git diff --exit-code -- src/lib/reader-api.types.ts"
+    "i18n:check": "bun run tools/gen-i18n.ts && git diff --exit-code -- src/lib/i18n-dict.ts"
   },
   "dependencies": {
     "react": "^19.2.0",
