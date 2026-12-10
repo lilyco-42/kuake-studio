@@ -18,6 +18,9 @@ pub mod store;
 pub mod library;
 #[cfg(feature = "p2p")]
 pub mod p2p;
+/// STUN 公网地址探测（NAT 后的 srflx 候选）。
+#[cfg(feature = "p2p")]
+pub mod stun;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------- 错误
@@ -165,6 +168,59 @@ pub struct SwapPolicy {
     /// 单帧字节上限：发送端切帧与接收端「末片更短」判据都用它。
     #[serde(default = "default_max_frame_bytes")]
     pub max_frame_bytes: usize,
+    /// STUN 服务器（`host:port`）。两端都在 NAT 后时，靠它拿到自己的公网地址当 srflx 候选；
+    /// 留空则只发 host 候选（同一局域网/本机仍可连）。
+    #[serde(default)]
+    pub stun_servers: Vec<String>,
+    /// 换页 socket 绑哪个地址。默认只绑回环（安全默认）；跨机换页要改成 `0.0.0.0:0`。
+    #[serde(default = "default_swap_bind")]
+    pub bind: String,
+}
+
+/// 默认只监听本机：换页 socket 一旦绑到外网网卡，同局域网的任何人都能往这个端口发包，
+/// 所以「开跨机」必须显式改配置，而不是默认敞开。
+pub fn default_swap_bind() -> String {
+    "127.0.0.1:0".to_string()
+}
+
+/// P2P 的网络参数：启动时把配置解析一次，建会话时直接用，避免每条路由都做一遍 DNS。
+#[derive(Clone, Debug, Default)]
+pub struct SwapNet {
+    /// socket 绑定地址（`swap.bind`，默认回环）
+    pub bind: String,
+    /// 解析好的 STUN 服务器（`swap.stun_servers`），解析失败的条目被丢掉并记在 `warned` 里
+    pub stun: Vec<std::net::SocketAddr>,
+    /// 解析失败/被忽略的服务器原文，启动日志里提示用
+    pub warned: Vec<String>,
+}
+
+impl SwapNet {
+    /// 从配置解析。非法地址不致命（记进 `warned`）：配置错一行不该让阅读器起不来。
+    pub fn from_policy(policy: &SwapPolicy) -> Self {
+        let mut stun = Vec::new();
+        let mut warned = Vec::new();
+        for raw in &policy.stun_servers {
+            #[cfg(feature = "p2p")]
+            match crate::stun::parse_server(raw) {
+                Ok(addr) => stun.push(addr),
+                Err(_) => warned.push(raw.clone()),
+            }
+            #[cfg(not(feature = "p2p"))]
+            warned.push(raw.clone());
+        }
+        if policy.bind.trim().is_empty() {
+            warned.push("swap.bind 为空，退回回环".into());
+        }
+        Self {
+            bind: if policy.bind.trim().is_empty() {
+                default_swap_bind()
+            } else {
+                policy.bind.clone()
+            },
+            stun,
+            warned,
+        }
+    }
 }
 
 /// 老配置文件没写这项时的兜底（32 KiB）。
@@ -183,6 +239,20 @@ impl ReaderConfig {
     fn validate(&self) -> Result<(), ReaderError> {
         if self.cache.max_bytes == 0 {
             return Err(ReaderError::Config("cache.max_bytes 必须 > 0".into()));
+        }
+        if self.swap.bind.trim().is_empty() {
+            return Err(ReaderError::Config("swap.bind 不能为空".into()));
+        }
+        for raw in &self.swap.stun_servers {
+            if raw.trim().is_empty() {
+                return Err(ReaderError::Config("swap.stun_servers 里有空字符串".into()));
+            }
+            #[cfg(feature = "p2p")]
+            if crate::stun::parse_server(raw).is_err() {
+                return Err(ReaderError::Config(format!(
+                    "swap.stun_servers 里的地址非法：{raw}（应形如 stun.example.com:3478）"
+                )));
+            }
         }
         if !(1024..=256 * 1024).contains(&self.swap.max_frame_bytes) {
             return Err(ReaderError::Config(format!(
@@ -652,5 +722,43 @@ mod swap_policy_tests {
                    [swap]\nmax_peers = 4\nsession_timeout_secs = 60\n";
         let cfg = ReaderConfig::from_toml_str(raw).expect("老配置必须还能读");
         assert_eq!(cfg.swap.max_frame_bytes, 32 * 1024);
+    }
+
+    #[test]
+    fn bad_stun_server_is_rejected() {
+        let raw = "[cache]\nmax_bytes = 1024\nahead_pages = 1\npage_bytes = 1\n\
+                   [swap]\nmax_peers = 4\nsession_timeout_secs = 60\n\
+                   stun_servers = [\"not a host\"]\n";
+        let err = ReaderConfig::from_toml_str(raw).expect_err("非法 STUN 地址应当被拒");
+        assert!(format!("{err}").contains("stun_servers"), "{err}");
+    }
+
+    #[test]
+    fn empty_swap_bind_is_rejected() {
+        let raw = "[cache]\nmax_bytes = 1024\nahead_pages = 1\npage_bytes = 1\n\
+                   [swap]\nmax_peers = 4\nsession_timeout_secs = 60\nbind = \"\"\n";
+        let err = ReaderConfig::from_toml_str(raw).expect_err("空 bind 应当被拒");
+        assert!(format!("{err}").contains("swap.bind"), "{err}");
+    }
+
+    #[test]
+    fn swap_net_defaults_to_loopback_and_keeps_bad_servers_visible() {
+        let policy = SwapPolicy {
+            max_peers: 4,
+            session_timeout_secs: 60,
+            max_frame_bytes: 32 * 1024,
+            stun_servers: vec!["127.0.0.1:3478".into(), "nope".into()],
+            bind: default_swap_bind(),
+        };
+        let net = SwapNet::from_policy(&policy);
+        assert_eq!(net.bind, "127.0.0.1:0");
+        #[cfg(feature = "p2p")]
+        assert_eq!(net.stun.len(), 1, "合法的那条要留着");
+        #[cfg(feature = "p2p")]
+        assert_eq!(
+            net.warned,
+            vec!["nope".to_string()],
+            "非法的那条要能被日志点出来"
+        );
     }
 }

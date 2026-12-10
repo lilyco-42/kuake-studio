@@ -14,3 +14,10 @@ max_peers = 4
 session_timeout_secs = 600
 # DataChannel 单帧上限（字节）：发送端按它切页，接收端按「不足一帧」判尾
 max_frame_bytes = 32768
+# 换页 socket 绑定地址。默认只绑回环（本机/同机两开）；跨机换页改成 "0.0.0.0:0"，
+# 这样局域网里任意网卡都能收包，候选地址会用真实出口 IP。
+bind = "127.0.0.1:0"
+# STUN 服务器：两端都在 NAT 后时，用它拿到自己的公网地址当 srflx 候选。
+# 留空 = 只发 host 候选（同局域网仍可连，跨网不行）。示例：
+#   stun_servers = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"]
+stun_servers = []

@@ -21,6 +21,25 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 use crate::{Id, ReaderError};
 
+/// 摸一个「本机在默认路由上的出口 IP」。
+///
+/// 只是 `connect` 一个公网地址让内核选接口（UDP 不握手、不发包），然后读本地地址。
+/// 拿不到就返回 `None`，调用方退回原地址——失败只会导致 host 候选不可用，不该让整个会话起不来。
+fn egress_ip_hint(ipv4: bool) -> Option<std::net::IpAddr> {
+    let probe = if ipv4 {
+        "8.8.8.8:80"
+    } else {
+        "[2001:4860:4860::8888]:80"
+    };
+    let sock = UdpSocket::bind(if ipv4 { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
+    sock.connect(probe).ok()?;
+    let addr = sock.local_addr().ok()?;
+    if addr.ip().is_unspecified() || addr.ip().is_loopback() {
+        return None;
+    }
+    Some(addr.ip())
+}
+
 /// DataChannel 标签。两端必须一致，否则 `ChannelOpen` 认不出是哪个通道。
 pub const CHANNEL_LABEL: &str = "moji-pages";
 
@@ -110,6 +129,9 @@ pub struct Peer {
     events: Vec<P2pEvent>,
     /// 单帧字节上限（来自 `moji.toml`，发送切帧与接收判尾都用它）
     max_frame: usize,
+    /// 从 STUN 拿到的公网地址（srflx 候选）。str0m 0.26 不暴露本地候选清单，
+    /// 这里自己记账，排查跨网问题时能直接看到「有没有拿到公网地址」。
+    reflexive: Vec<SocketAddr>,
 }
 
 impl std::fmt::Debug for Peer {
@@ -135,9 +157,19 @@ impl Peer {
         socket
             .set_read_timeout(Some(Duration::from_millis(5)))
             .map_err(|e| ReaderError::Io(format!("P2P 设读超时失败：{e}")))?;
-        let local = socket
+        let bound = socket
             .local_addr()
             .map_err(|e| ReaderError::Io(format!("P2P 取不到本地地址：{e}")))?;
+        // 绑 0.0.0.0 时不能把 0.0.0.0 当候选（对端无法回连）：换成真实出口 IP，
+        // socket 仍绑在 0.0.0.0 上，这样局域网任意网卡进来的包都收。
+        let local = if bound.ip().is_unspecified() {
+            SocketAddr::new(
+                egress_ip_hint(bound.is_ipv4()).unwrap_or(bound.ip()),
+                bound.port(),
+            )
+        } else {
+            bound
+        };
 
         let mut rtc = Rtc::builder().build(Instant::now());
         let candidate = Candidate::host(local, "udp")
@@ -158,7 +190,49 @@ impl Peer {
             connected: false,
             events: Vec::new(),
             max_frame: DEFAULT_MAX_FRAME,
+            reflexive: Vec::new(),
         })
+    }
+
+    /// 问 STUN 服务器「我出去是哪个地址」，把结果登记成 srflx 候选。
+    ///
+    /// 必须在 `create_offer` / `accept_offer` **之前**调用：候选要进 SDP，握手后补没意义。
+    /// 用同一个 socket 发请求，所以公网端口和 host 候选的端口一致——两者是同一个洞。
+    ///
+    /// 失败不致命：拿不到公网地址说明这个网络只能靠 host 候选或中继，
+    /// 返回空列表，让调用方继续（本机/局域网仍然能连）。
+    pub fn gather_reflexive(
+        &mut self,
+        servers: &[SocketAddr],
+        timeout: Duration,
+    ) -> Vec<SocketAddr> {
+        let mut got = Vec::new();
+        let Ok(local) = self.local_addr() else {
+            return got;
+        };
+        for server in servers {
+            if server.is_ipv4() != local.is_ipv4() {
+                continue;
+            }
+            let Ok(mapped) = crate::stun::query_from(&self.socket, *server, timeout) else {
+                continue;
+            };
+            let Ok(candidate) = Candidate::server_reflexive(mapped.addr, local, "udp") else {
+                continue;
+            };
+            if self.rtc.add_local_candidate(candidate).is_some()
+                && !self.reflexive.contains(&mapped.addr)
+            {
+                self.reflexive.push(mapped.addr);
+                got.push(mapped.addr);
+            }
+        }
+        got
+    }
+
+    /// 已登记的 srflx 候选（排查「为什么跨网连不上」时看这个）。
+    pub fn reflexive_addrs(&self) -> Vec<SocketAddr> {
+        self.reflexive.clone()
     }
 
     pub fn local_addr(&self) -> Result<SocketAddr, ReaderError> {
@@ -487,6 +561,63 @@ fn install_crypto_once() {
 #[cfg(test)]
 mod tests {
     /// 配置换帧长之后，发送端切帧与接收端判尾必须同时改变，否则拼页会挂住。
+    #[test]
+    fn stun_gathering_puts_srflx_candidate_in_offer() {
+        // 假 STUN 服务器：把调用方「公网地址」报成 198.51.100.7:6000。
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server_addr = server.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 1500];
+            let (_, from) = server.recv_from(&mut buf).unwrap();
+            let mut txid = [0u8; 12];
+            txid.copy_from_slice(&buf[8..20]);
+            let mapped: SocketAddr = "198.51.100.7:6000".parse().unwrap();
+            let port_xor = mapped.port() ^ (0x2112_A442u32 >> 16) as u16;
+            let mut value = vec![0x00, 0x01];
+            value.extend_from_slice(&port_xor.to_be_bytes());
+            let magic = 0x2112_A442u32.to_be_bytes();
+            for (i, b) in [198u8, 51, 100, 7].iter().enumerate() {
+                value.push(b ^ magic[i]);
+            }
+            let mut out = Vec::new();
+            out.extend_from_slice(&0x0101u16.to_be_bytes());
+            out.extend_from_slice(&((value.len() + 4) as u16).to_be_bytes());
+            out.extend_from_slice(&0x2112_A442u32.to_be_bytes());
+            out.extend_from_slice(&txid);
+            out.extend_from_slice(&0x0020u16.to_be_bytes());
+            out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+            out.extend_from_slice(&value);
+            server.send_to(&out, from).unwrap();
+        });
+
+        let mut peer = Peer::new("127.0.0.1:0").unwrap();
+        let got = peer.gather_reflexive(&[server_addr], Duration::from_secs(2));
+        assert_eq!(
+            got,
+            vec!["198.51.100.7:6000".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(peer.reflexive_addrs().len(), 1);
+
+        // 候选要真的进 SDP，否则对端根本看不到。
+        let offer = peer.create_offer().unwrap();
+        assert!(offer.contains("typ srflx"), "offer 里没有 srflx：{offer}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn stun_failure_keeps_host_candidates_only() {
+        let mut peer = Peer::new("127.0.0.1:0").unwrap();
+        // 指向一个没人监听的端口：拿不到公网地址，但不该 panic、也不该阻塞很久。
+        let dead: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let got = peer.gather_reflexive(&[dead], Duration::from_millis(120));
+        assert!(got.is_empty());
+        assert!(peer.reflexive_addrs().is_empty());
+        // 仍然能出 offer，只是只有 host 候选。
+        let offer = peer.create_offer().unwrap();
+        assert!(offer.contains("typ host"));
+        assert!(!offer.contains("typ srflx"));
+    }
+
     #[test]
     fn custom_frame_size_splits_and_reassembles() {
         let mut peer = Peer::new("127.0.0.1:0").expect("建 peer");

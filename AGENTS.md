@@ -144,6 +144,9 @@ docs/                  PROTOCOL / READER / ELECTRON / CRATES / DEVELOPMENT-STAND
 | P5 ✅ | P2P 换页（str0m / WebRTC DataChannel） | **已完成**：五条 `swap` 路由 + 手动信令 + 两进程实测换 3 页 |
 | P6 ✅ | Android：JNI 壳 + 系统 WebView + 双 ABI APK | **已完成**：模拟器装包，`/api/reader/*` 与 `swap/offer` 在设备上跑通 |
 
+已知坑补充：绑定 `0.0.0.0` 时**不能**拿 `0.0.0.0` 当 ICE 候选（对端回连不了）——
+`Peer::new` 会用默认路由出口 IP 替换它；STUN 拿不到公网地址只降级为 host 候选，不报错。
+
 每阶段结束跑一次全量 `cargo test --locked --workspace`，再补两个 crate 的 `--features` 版本（共 152），并把新增测试数写进提交说明。
 
 ---
@@ -170,6 +173,7 @@ docs/                  PROTOCOL / READER / ELECTRON / CRATES / DEVELOPMENT-STAND
 | OpenAPI 契约本体 | `crates/moji-reader-core/src/openapi.rs`（路径/ schema 清单 + 漂移测试） |
 | 前端接口类型 | `frontend/src/lib/reader-api.types.ts`（**生成物，不要手改**） |
 | P2P 会话 / 帧拼装 | `crates/moji-reader-core/src/p2p.rs`（`Peer::drive`、`FrameAssembler`、`swap` 五路由在 http.rs） |
+| STUN / srflx 候选 | `crates/moji-reader-core/src/stun.rs` + `Peer::gather_reflexive`（配置在 `moji.toml` 的 `[swap] stun_servers` / `bind`） |
 | 阅读器路由挂载 / 库位置 | `src/server.rs` 的 `build_reader_router()` + `moji_home()` |
 | 阅读器前端（书架/阅读/预取） | `frontend/src/components/views/moji-view.tsx` + `frontend/src/lib/moji.ts` |
 | 阅读器文案 | `frontend/locales/messages.toml` 的 `moji.*`（`i18n-dict.ts` 是生成物） |

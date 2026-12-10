@@ -796,6 +796,11 @@ fn build_reader_router(host: Arc<AppState>) -> axum::Router {
     // 否则 /api/reader/* 就成了唯一绕过「回环 Host + 令牌」的入口。
     // 库目录要给到 core：页缓存落盘（pages/）与 CBZ 取页都相对它解析。
     let reader_state = reader_state.with_home(&dir);
+    // STUN 地址写错/解析不动时，启动就说清楚——否则用户只会看到「跨网连不上」。
+    #[cfg(feature = "p2p")]
+    for raw in &reader_state.swap_net.warned {
+        eprintln!("[moji] swap.stun_servers 里的地址用不了，已忽略：{raw}");
+    }
     reader_router(Arc::new(tokio::sync::RwLock::new(reader_state))).layer(
         axum::middleware::from_fn_with_state(host, crate::security::guard),
     )

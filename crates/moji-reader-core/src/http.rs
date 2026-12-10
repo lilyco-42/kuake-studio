@@ -50,6 +50,9 @@ pub struct ReaderState {
     /// 可选落盘。`sqlite` feature 下可在启动时挂一个库；不挂就是纯内存（测试/临时会话）。
     #[cfg(feature = "sqlite")]
     pub store: Option<StdMutex<Store>>,
+    /// P2P 网络参数（绑哪个地址、问哪些 STUN）。
+    #[cfg(feature = "p2p")]
+    pub swap_net: crate::SwapNet,
     /// P2P 换页会话（手动信令：两端各自把 offer/answer 文本递给对方）。
     #[cfg(feature = "p2p")]
     pub swap: SwapRuntime,
@@ -66,6 +69,8 @@ impl Default for ReaderState {
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
+            #[cfg(feature = "p2p")]
+            swap_net: crate::SwapNet::default(),
             #[cfg(feature = "p2p")]
             swap: SwapRuntime::default(),
         }
@@ -95,6 +100,8 @@ impl ReaderState {
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
+            #[cfg(feature = "p2p")]
+            swap_net: crate::SwapNet::from_policy(&cfg.swap),
             #[cfg(feature = "p2p")]
             swap: SwapRuntime::default(),
         }
@@ -134,6 +141,8 @@ impl ReaderState {
             frame_bytes: cfg.swap.max_frame_bytes,
             home: None,
             store: Some(StdMutex::new(store)),
+            #[cfg(feature = "p2p")]
+            swap_net: crate::SwapNet::from_policy(&cfg.swap),
             #[cfg(feature = "p2p")]
             swap: SwapRuntime::default(),
         })
@@ -806,8 +815,26 @@ fn apply_swap_policy(state: &mut ReaderState) {
 
 /// 同上，作用于 Peer 自身。
 #[cfg(feature = "p2p")]
-fn apply_swap_policy_to_peer(peer: &mut crate::p2p::Peer, frame_bytes: usize) {
+fn apply_swap_policy_to_peer(
+    peer: &mut crate::p2p::Peer,
+    frame_bytes: usize,
+    stun: &[std::net::SocketAddr],
+) -> Vec<std::net::SocketAddr> {
     peer.set_frame_bytes(frame_bytes);
+    // 跨 NAT 的关键一步：先问 STUN 要公网地址，候选才会进 SDP。
+    // 失败只是拿不到 srflx（局域网仍然能连），所以结果交给调用方记日志，不报错。
+    peer.gather_reflexive(stun, std::time::Duration::from_millis(800))
+}
+
+/// 把 STUN 结果写进会话日志（`GET /api/reader/swap/state` 的 `log` 里能看到）。
+#[cfg(feature = "p2p")]
+fn log_reflexive(log: &mut Vec<String>, got: &[std::net::SocketAddr]) {
+    if got.is_empty() {
+        log.push("STUN 没拿到公网地址（只发 host 候选，跨网会连不上）".into());
+        return;
+    }
+    let list: Vec<String> = got.iter().map(|a| a.to_string()).collect();
+    log.push(format!("STUN 公网地址：{}", list.join("、")));
 }
 
 #[cfg(feature = "p2p")]
@@ -816,9 +843,12 @@ fn apply_swap_policy_to_peer(peer: &mut crate::p2p::Peer, frame_bytes: usize) {
     responses((status = 200, body = SwapSdp), (status = 400, body = ReaderError))))]
 pub async fn swap_offer(State(st): State<Shared>) -> Result<Json<SwapSdp>, ReaderError> {
     let mut g = st.write().await;
-    let mut peer = crate::p2p::Peer::new("127.0.0.1:0")?;
+    let bind = g.swap_net.bind.clone();
+    let stun = g.swap_net.stun.clone();
+    let mut peer = crate::p2p::Peer::new(&bind)?;
     apply_swap_policy(&mut g);
-    apply_swap_policy_to_peer(&mut peer, g.frame_bytes);
+    let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
+    log_reflexive(&mut g.swap.log, &got);
     let sdp = peer.create_offer()?;
     g.swap.peer = Some(peer);
     g.swap.log.push("已生成 offer，把这段文本交给对端".into());
@@ -835,9 +865,12 @@ pub async fn swap_answer(
     Json(req): Json<SwapSdp>,
 ) -> Result<Json<SwapSdp>, ReaderError> {
     let mut g = st.write().await;
-    let mut peer = crate::p2p::Peer::new("127.0.0.1:0")?;
+    let bind = g.swap_net.bind.clone();
+    let stun = g.swap_net.stun.clone();
+    let mut peer = crate::p2p::Peer::new(&bind)?;
     apply_swap_policy(&mut g);
-    apply_swap_policy_to_peer(&mut peer, g.frame_bytes);
+    let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
+    log_reflexive(&mut g.swap.log, &got);
     let sdp = peer.accept_offer(&req.sdp)?;
     peer.drive()?;
     g.swap.peer = Some(peer);
