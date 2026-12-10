@@ -8,9 +8,14 @@ files:
   - src/**/*
   - package.json
 extraResources:
-  # 由 CI 先把 `cargo build --release` 的产物复制到这里（见 docs/ELECTRON.md）
+  # 由 CI 先把 `cargo build --release` 的产物复制到这里（见 docs/ELECTRON.md）。
+  # 两条并列：Windows 的产物带 .exe，Linux/macOS 不带。electron-builder 对「源不存在」
+  # 只打一行警告不失败，所以按平台各命中一条即可——比在 CI 里改配置干净。
   - from: ../../target/release/kuake-studio
     to: kuake-studio
+    filter: ["**/*"]
+  - from: ../../target/release/kuake-studio.exe
+    to: kuake-studio.exe
     filter: ["**/*"]
   # 前端 dist 必须随包：后端按「可执行文件旁边的 dist/」找静态资源
   - from: ../../frontend/dist

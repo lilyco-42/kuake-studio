@@ -955,10 +955,9 @@ jobs:
         shell: bash
         run: |
           npm ci --no-audit --no-fund
-          # extraResources 里写的是跨平台固定名 kuake-studio；Windows 的产物带 .exe，
-          # 复制一份成固定名（壳的 resolveBackend 两种名字都认）。别用 `-c.extraResources[0]`，
-          # electron-builder 的 CLI 不认这种数组下标写法（会报 unknown property）。
-          cp ../../target/release/kuake-studio.exe ../../target/release/kuake-studio
+          # extraResources 里 kuake-studio 与 kuake-studio.exe 两条并列，源不存在只警告不失败，
+          # Windows 自然命中后者。别用 `-c.extraResources[0].from=…`：electron-builder 的 CLI
+          # 不认数组下标（unknown property 'extraResources[0]'）。
           npx electron-builder --win nsis
 
       - name: 冒烟（解包后的壳能拉起后端）

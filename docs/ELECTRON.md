@@ -157,9 +157,11 @@ electron-builder 出 `AppImage` 与 NSIS 安装包。配置在 `apps/moji-electr
 
 ```yaml
 extraResources:
-  - from: ../../target/release/kuake-studio
+  - from: ../../target/release/kuake-studio        # Linux / macOS
     to: kuake-studio
-  - from: ../../frontend/dist      # 少了这条，打出来的包只能打开一个空白窗口
+  - from: ../../target/release/kuake-studio.exe    # Windows（源不存在只警告，不失败）
+    to: kuake-studio.exe
+  - from: ../../frontend/dist                      # 少了这条，打出来的包只能打开一个空白窗口
     to: dist
 ```
 
@@ -188,13 +190,12 @@ env -u ELECTRON_RUN_AS_NODE HOME=/var/tmp/moji-pkg-home MOJI_SMOKE=1 \
 
 ### Windows
 
-后端在 Windows 上叫 `kuake-studio.exe`，`extraResources` 的 `from`/`to` 都要带后缀，
-所以 CI 里用命令行覆盖：
+后端在 Windows 上叫 `kuake-studio.exe`，所以 `extraResources` 里两条并列（见上），
+`resolveBackend()` 两种名字都认。**别用 `-c.extraResources[0].from=…` 覆盖**：
+electron-builder 的 CLI 不认数组下标，会报 `unknown property 'extraResources[0]'`。
 
 ```bash
-npx electron-builder --win nsis \
-  -c.extraResources[0].from=../../target/release/kuake-studio.exe \
-  -c.extraResources[0].to=kuake-studio.exe
+npx electron-builder --win nsis      # → dist/moji-0.1.0-setup.exe
 ```
 
 跨平台交叉打 Windows 安装包要 wine，不要在 Linux 上硬来；交给 CI 的 `electron-windows` job。
