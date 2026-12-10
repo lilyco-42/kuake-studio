@@ -22,6 +22,7 @@ export type Progress = Schemas["Progress"];
 export type ShelfBody = Schemas["BooksBody"];
 export type CacheBody = Schemas["CacheBody"];
 export type ProgressBody = Schemas["ProgressBody"];
+export type EnvBody = Schemas["EnvBody"];
 export type SwapStateView = Schemas["SwapStateView"];
 export type SwapSdpIn = Schemas["SwapSdp"];
 
@@ -53,6 +54,11 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
 }
 
 /** 书架 + 全部进度（一次拿全，前端按 id 关联） */
+/** 运行环境：平台 + 库目录 + 导入路径示例（界面别再用写死的桌面路径） */
+export async function fetchEnv(): Promise<EnvBody> {
+  return jsonOrThrow<EnvBody>(await readerFetch("/api/reader/env"));
+}
+
 export async function fetchShelf(): Promise<ShelfBody> {
   return jsonOrThrow<ShelfBody>(await readerFetch("/api/reader/shelf"));
 }

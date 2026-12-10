@@ -95,6 +95,27 @@
         }
       }
     },
+    "/api/reader/env": {
+      "get": {
+        "tags": [
+          "meta"
+        ],
+        "summary": "运行环境（平台 + 库目录 + 导入示例路径）",
+        "operationId": "get_env",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reader/import": {
       "post": {
         "tags": [
@@ -663,6 +684,29 @@
           }
         },
         "additionalProperties": false
+      },
+      "EnvBody": {
+        "type": "object",
+        "description": "运行环境：让界面能给出「这台机器上真实可用的」导入路径示例。",
+        "required": [
+          "platform",
+          "home",
+          "import_example"
+        ],
+        "properties": {
+          "home": {
+            "type": "string",
+            "description": "阅读器库目录（书架库、页缓存、CBZ 都相对它解析）；没配时为空串"
+          },
+          "import_example": {
+            "type": "string",
+            "description": "导入路径示例：`<home>/onepiece.cbz`"
+          },
+          "platform": {
+            "type": "string",
+            "description": "`linux` / `windows` / `macos` / `android` / `ios` / `ohos`"
+          }
+        }
       },
       "Id": {
         "type": "string",

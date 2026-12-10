@@ -256,6 +256,18 @@ pub struct PrefetchBody {
     pub pages: Vec<u32>,
 }
 
+/// 运行环境：让界面能给出「这台机器上真实可用的」导入路径示例。
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct EnvBody {
+    /// `linux` / `windows` / `macos` / `android` / `ios` / `ohos`
+    pub platform: String,
+    /// 阅读器库目录（书架库、页缓存、CBZ 都相对它解析）；没配时为空串
+    pub home: String,
+    /// 导入路径示例：`<home>/onepiece.cbz`
+    pub import_example: String,
+}
+
 /// 单本书的续读位置。
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -480,6 +492,28 @@ async fn get_openapi() -> impl IntoResponse {
         )],
         crate::openapi::json(),
     )
+}
+
+/// 运行环境。界面拿它替换掉写死的桌面路径示例。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/env", tag = "meta",
+    summary = "运行环境（平台 + 库目录 + 导入示例路径）",
+    responses((status = 200, body = EnvBody))))]
+async fn get_env(State(st): State<Shared>) -> Json<EnvBody> {
+    let st = st.read().await;
+    let home = st
+        .home
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    Json(EnvBody {
+        platform: std::env::consts::OS.to_string(),
+        import_example: if home.is_empty() {
+            "onepiece.cbz".to_string()
+        } else {
+            format!("{home}/onepiece.cbz")
+        },
+        home,
+    })
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(get, path = "/opds", tag = "library",
@@ -957,6 +991,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/reader/cache", get(get_cache).post(put_cache_page))
         .route("/api/reader/prefetch", get(get_prefetch))
         // 下面是 P4 的两条：导入 CBZ、取真页字节；OPDS 给第三方阅读器当目录用。
+        .route("/api/reader/env", get(get_env))
         .route("/api/reader/import", post(import_book))
         .route("/api/reader/page", get(get_page))
         .route("/opds", get(get_opds));
@@ -1166,6 +1201,38 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .expect("构造请求")
+    }
+
+    #[tokio::test]
+    async fn env_reports_platform_and_import_example() {
+        // 没有 home 时给一个文件名兜底，界面至少不会显示空字符串。
+        let app = app();
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/env")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(
+            body.contains(&format!("\"platform\":\"{}\"", std::env::consts::OS)),
+            "{body}"
+        );
+        assert!(body.contains("onepiece.cbz"), "{body}");
+
+        // 带 home 时示例路径必须是「这台机器上真的存在的那层目录」。
+        let st = ReaderState::default().with_home(std::path::Path::new("/tmp/moji-home"));
+        let app = router(Arc::new(tokio::sync::RwLock::new(st)));
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/env")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/tmp/moji-home/onepiece.cbz"), "{body}");
     }
 
     #[tokio::test]

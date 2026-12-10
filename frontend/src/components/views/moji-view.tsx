@@ -24,12 +24,14 @@ import {
   addBook,
   fetchCache,
   fetchPrefetch,
+  fetchEnv,
   fetchShelf,
   importCbz,
   pageUrl,
   saveProgress,
   type Book,
   type CacheBody,
+  type EnvBody,
   type ShelfBody,
 } from "@/lib/moji";
 import { cn } from "@/lib/utils";
@@ -74,6 +76,7 @@ export function MojiView() {
   React.useEffect(() => {
     void reload();
   }, [reload]);
+
 
   const progressOf = React.useCallback(
     (id: string) => shelf?.progress.find((p) => p.book === id)?.page ?? 0,
@@ -230,7 +233,23 @@ function AddBookForm({
   const [pages, setPages] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [cbzPath, setCbzPath] = React.useState("");
+  // 导入路径示例：默认用 i18n 里的桌面文案，拿到 `/api/reader/env` 后换成这台机器真实可用的路径
+  const [importHint, setImportHint] = React.useState("");
   const [importing, setImporting] = React.useState(false);
+
+  // 只取一次：平台与库目录在进程生命周期内不会变
+  React.useEffect(() => {
+    let alive = true;
+    void fetchEnv()
+      .then((env: EnvBody) => {
+        if (alive) setImportHint(env.import_example);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
 
   /** 导入本机 CBZ：页数与书名都由后端从容器里读，前端不再手填 */
   const importFile = async () => {
@@ -303,7 +322,7 @@ function AddBookForm({
         <Input
           value={cbzPath}
           onChange={(e) => setCbzPath(e.target.value)}
-          placeholder={t("moji.importPlaceholder")}
+          placeholder={importHint ? `CBZ：${importHint}` : t("moji.importPlaceholder")}
           className="h-8 max-w-96 flex-1 font-mono text-xs"
         />
         <Button size="sm" variant="secondary" onClick={() => void importFile()} disabled={importing}>

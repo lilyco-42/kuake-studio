@@ -382,3 +382,20 @@ gather 回来的地址进 `reflexive_addrs()`，且生成的 offer SDP 里出现
 **没做的**：TURN。中继要分配、鉴权、租约，是另一套状态机；接口留好了——
 `Peer` 里加 `Candidate::relayed(...)` + `add_local_candidate` 即可，不用动上层。
 对称 NAT / 企业防火墙仍需要它。
+
+## 导入路径不再写死（`GET /api/reader/env`）
+
+界面上「CBZ 路径，例如 `/home/me/漫画/海贼王 第01卷.cbz`」这句在 Android 上是错的：
+沙箱里根本看不到 `/home`。现在启动时取一次真实环境：
+
+```
+GET /api/reader/env
+{"platform":"android","home":"/storage/emulated/0/Android/data/dev.lilyco.kuakestudio/files",
+ "import_example":"/storage/emulated/0/Android/data/dev.lilyco.kuakestudio/files/onepiece.cbz"}
+```
+
+- `platform` 取 `std::env::consts::OS`（`linux`/`windows`/`macos`/`android`/`ios`/`ohos`）。
+- `home` 就是库目录（书架库、页缓存、CBZ 相对它解析），没配时为空串。
+- 前端拿到后把输入框的 placeholder 换成 `CBZ：<import_example>`；接口失败就退回 i18n 文案，
+  不为一个提示语阻塞界面。
+- 桌面端实测：`/home/lilyco/code/kuake-studio/target/tmp/moji-e2e/home/onepiece.cbz`。
