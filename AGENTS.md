@@ -144,6 +144,9 @@ docs/                  PROTOCOL / READER / ELECTRON / CRATES / DEVELOPMENT-STAND
 | P5 ✅ | P2P 换页（str0m / WebRTC DataChannel） | **已完成**：五条 `swap` 路由 + 手动信令 + 两进程实测换 3 页 |
 | P6 ✅ | Android：JNI 壳 + 系统 WebView + 双 ABI APK | **已完成**：模拟器装包，`/api/reader/*` 与 `swap/offer` 在设备上跑通 |
 
+已知坑补充：打包后的 Electron 二进制把未知开关当参数错误（`--smoke` 会报 `bad option`），
+冒烟用 `MOJI_SMOKE=1`；冒烟「静默返回 0」通常是上次的壳还占着单实例锁，先清进程再跑。
+
 已知坑补充：绑定 `0.0.0.0` 时**不能**拿 `0.0.0.0` 当 ICE 候选（对端回连不了）——
 `Peer::new` 会用默认路由出口 IP 替换它；STUN 拿不到公网地址只降级为 host 候选，不报错。
 

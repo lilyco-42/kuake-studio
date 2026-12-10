@@ -14,7 +14,9 @@ const fs = require('node:fs');
 // （症状是 `/api/reader/shelf` 回来一段 HTML，冒烟只剩 `reader.ok=false`）。这里先挑空位。
 let PORT = Number(process.env.MOJI_PORT || 8787);
 const BASE = () => `http://127.0.0.1:${PORT}`;
-const SMOKE = process.argv.includes('--smoke');
+// 仓库里两种触发方式都认：命令行 `--smoke`（开发时 `npm run smoke`）与
+// 环境变量 `MOJI_SMOKE=1`（打包后的二进制会把未知开关当参数错，用它更稳）。
+const SMOKE = process.argv.includes('--smoke') || process.env.MOJI_SMOKE === '1';
 const IS_WIN = process.platform === 'win32';
 
 /** 待派发的深链（启动参数里带 kuake:// 时）。 */
@@ -45,10 +47,15 @@ function readLinkFromArgv(argv) {
 
 /** 找后端可执行文件：环境变量 > 随包 resources > PATH。 */
 function resolveBackend() {
+  const res = process.resourcesPath || '';
+  // 两种文件名都试：CI 在 Windows 上把 kuake-studio.exe 按跨平台固定名 kuake-studio 放进来，
+  // 而开发机的 target/release 里一定带 .exe —— 谁的命名习惯都不该让壳找不到后端。
   const candidates = [
     process.env.MOJI_BACKEND,
-    path.join(process.resourcesPath || '', 'kuake-studio' + (IS_WIN ? '.exe' : '')),
-    path.join(__dirname, '..', '..', '..', 'target', 'release', 'kuake-studio' + (IS_WIN ? '.exe' : '')),
+    path.join(res, 'kuake-studio'),
+    path.join(res, 'kuake-studio.exe'),
+    path.join(__dirname, '..', '..', '..', 'target', 'release', 'kuake-studio'),
+    path.join(__dirname, '..', '..', '..', 'target', 'release', 'kuake-studio.exe'),
   ].filter(Boolean);
   return candidates.find((p) => {
     try {
@@ -89,9 +96,14 @@ async function ensureBackend() {
   if (!bin) {
     throw new Error('找不到 kuake-studio 后端：设置 MOJI_BACKEND 指向可执行文件，或先手动启动它');
   }
+  // 前端 dist 与可执行文件同在 resources/ 下（electron-builder 的 extraResources），
+  // 但后端也可能被换成 dev 的 target/release 版本——所以显式把 dist 指给它，别让它猜。
+  const distDir = path.join(process.resourcesPath || path.dirname(bin), 'dist');
+  const env = { ...process.env, KUAKE_STUDIO_NO_OPEN: '1' };
+  if (fs.existsSync(path.join(distDir, 'index.html'))) env.KUAKE_STUDIO_DIST = distDir;
   backend = spawn(bin, ['--port', String(PORT), '--no-open'], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, KUAKE_STUDIO_NO_OPEN: '1' },
+    env,
   });
   backend.stdout.on('data', (b) => process.stdout.write(`[backend] ${b}`));
   backend.stderr.on('data', (b) => process.stderr.write(`[backend] ${b}`));

@@ -6,9 +6,13 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "smoke": "electron . --smoke"
+    "smoke": "electron . --smoke",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:win": "electron-builder --win nsis"
   },
   "devDependencies": {
-    "electron": "^45.6.2"
-  }
+    "electron": "^45.6.2",
+    "electron-builder": "^25.1.8"
+  },
+  "author": "lilyco <lilyco42@outlook.com>"
 }

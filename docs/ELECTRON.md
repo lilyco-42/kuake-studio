@@ -144,3 +144,74 @@ EXIT=0
 `127.0.0.1:8787`，连到的却是别人 —— 症状是 `/api/reader/shelf` 回来一段 HTML，
 冒烟只剩 `reader.ok=false`。`main.js` 现在先用 `net.createServer` 探一个空端口
 （8787 → 8788 → …，`MOJI_PORT` 显式给了就不探）。
+
+## 真安装包：AppImage / NSIS `.exe`（electron-builder）
+
+便携 zip / `pack-linux.sh` 的产物要用户自己解压、自己找启动脚本；要「双击就装」就得让
+electron-builder 出 `AppImage` 与 NSIS 安装包。配置在 `apps/moji-electron/electron-builder.yml`。
+
+### 关键点：前端 dist 必须随包
+
+后端按「可执行文件旁边的 `dist/`」找静态资源（`src/server.rs::default_dist`），
+而 `extraResources` 只把 `kuake-studio` 放进了 `resources/`。所以：
+
+```yaml
+extraResources:
+  - from: ../../target/release/kuake-studio        # Linux / macOS
+    to: kuake-studio
+  - from: ../../target/release/kuake-studio.exe    # Windows（源不存在只警告，不失败）
+    to: kuake-studio.exe
+  - from: ../../frontend/dist                      # 少了这条，打出来的包只能打开一个空白窗口
+    to: dist
+```
+
+`main.js` 起后端时也会显式设 `KUAKE_STUDIO_DIST=<resources>/dist`（存在才设），
+不让后端去猜——壳里的 `current_exe()` 是 `resources/kuake-studio`，猜得到，但显式更稳。
+
+### 本地打（Linux）
+
+```bash
+cargo build --release                            # 先有 target/release/kuake-studio
+(cd frontend && bun run build)                    # 先有 frontend/dist
+cd apps/moji-electron
+npm ci
+npx electron-builder --linux AppImage             # → dist/moji-0.1.0.AppImage（约 130MB）
+```
+
+冒烟（**打包后的二进制会把未知开关当参数错误，所以用环境变量触发**）：
+
+```bash
+env -u ELECTRON_RUN_AS_NODE HOME=/var/tmp/moji-pkg-home MOJI_SMOKE=1 \
+  xvfb-run -a ./dist/linux-unpacked/moji-electron
+# [smoke] {"hasBridge":true,"title":"kuake studio","links":[],"reader":{"ok":true,"token":true,"books":0,"progress":0}}
+```
+
+真跑 AppImage 本体：`./dist/moji-0.1.0.AppImage --appimage-extract-and-run`（无 FUSE 时）。
+
+### Windows
+
+后端在 Windows 上叫 `kuake-studio.exe`，所以 `extraResources` 里两条并列（见上），
+`resolveBackend()` 两种名字都认。**别用 `-c.extraResources[0].from=…` 覆盖**：
+electron-builder 的 CLI 不认数组下标，会报 `unknown property 'extraResources[0]'`。
+
+```bash
+npx electron-builder --win nsis      # → dist/moji-0.1.0-setup.exe
+```
+
+跨平台交叉打 Windows 安装包要 wine，不要在 Linux 上硬来；交给 CI 的 `electron-windows` job。
+
+### CI
+
+`.github/workflows/build.yml` 新增两个 job（`needs: check`）：
+
+- `electron-linux` → 打 AppImage，**真的用 xvfb 跑一遍**并把 `[smoke]` 输出作为门禁
+  （`hasBridge:true` + `"ok":true` 都要在），产物 `moji-appimage`。
+- `electron-windows` → 打 NSIS `.exe`，解包后用 `MOJI_SMOKE=1` 跑 `win-unpacked\moji.exe`，
+  同样校验两段 JSON，产物 `moji-nsis`。
+
+### 踩过的坑
+
+- `npm run smoke`（`electron . --smoke`）能过，不代表打包后能过：打包后的可执行文件
+  把 `--smoke` 当自己的参数并报 `bad option`，所以加了 `MOJI_SMOKE=1` 这条路径。
+- 冒烟「静默成功」多半是**单实例锁**：上一次冒烟留下 `moji-electron` 进程占着 userData，
+  新进程直接退出且返回 0。跑之前清干净进程、给一个干净 `HOME`。
