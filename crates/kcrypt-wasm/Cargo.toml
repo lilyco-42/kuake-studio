@@ -1,0 +1,29 @@
+[package]
+name = "kcrypt-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "kuake-studio KCS1 容器格式的 wasm 核心（纯函数，随机数由调用方提供）"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+# 关键：不引入 getrandom。
+# wasm32-unknown-unknown 上 getrandom 需要 "js" 特性（要额外 js-sys 依赖与 glue），
+# 而 KCS1 需要的随机量只有 salt(16B) 与 nonce 前缀(4B)，交给调用方（浏览器
+# crypto.getRandomValues / 服务端 CSPRNG）传进来即可 —— 同输入同输出，可复现、可测。
+[dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha2 = "0.10"
+
+# 只给 examples/xcheck.rs（生产实现互操作对拍）用，不进 wasm 产物
+[dev-dependencies]
+lilyco = { git = "https://github.com/lilyco-42/lilyco", rev = "3f5ce094a893bd22debb435994e8c885a00e1571" }
+rand = "0.8"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

@@ -1,0 +1,18 @@
+# 备份策略配置（业务阈值严禁写死在代码里）
+[quota]
+# 每个用户的备份配额（字节）：2 GiB
+bytes = 2147483648
+# 用到这个比例就开始提醒
+warn_ratio = 0.85
+# 剩余空间低于这个值也提醒（64 MiB）
+min_free_bytes = 67108864
+
+[layout]
+# 分卷大小：1 MiB，与 KCS1 容器块一致
+chunk = 1048576
+# 网盘目录名
+folder = "kuake-studio-backup"
+
+[notice]
+# 界面语言：zh / en；由宿主透传，缺省 zh
+lang = "zh"

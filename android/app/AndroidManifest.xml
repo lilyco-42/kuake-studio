@@ -26,6 +26,14 @@
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
+      <!-- kuake://book/<id>?c=3&p=12 这类链接直接唤起 moji 阅读器；
+           不加 BROWSABLE 是因为浏览器里点链接也要能进来。 -->
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="kuake" />
+      </intent-filter>
     </activity>
   </application>
 </manifest>

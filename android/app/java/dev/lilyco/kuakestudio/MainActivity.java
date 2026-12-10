@@ -10,6 +10,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
@@ -55,8 +56,24 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setMediaPlaybackRequiresUserGesture(false);
-        // 留在 WebView 内，别把 /api/* 请求甩给系统浏览器
-        web.setWebViewClient(new WebViewClient());
+        // 本机 127.0.0.1 的页面与 /api/* 留在 WebView 内；
+        // 外链（微信二维码、作者主页、商城）甩给系统浏览器/对应 App，别把应用界面顶掉
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                Uri uri = req.getUrl();
+                String host = uri.getHost();
+                if (host != null && (host.equals("127.0.0.1") || host.equals("localhost"))) {
+                    return false;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (Exception ignored) {
+                    // 没有能处理这个 scheme 的 App：留在原地，别崩
+                }
+                return true;
+            }
+        });
         // 前端的上传用 <input type=file>，没有 WebChromeClient 点了没反应
         web.setWebChromeClient(new WebChromeClient() {
             @Override

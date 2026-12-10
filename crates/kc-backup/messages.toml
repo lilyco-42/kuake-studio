@@ -1,0 +1,21 @@
+# 提醒文案外置（i18n）。占位符用 {name}，渲染时替换。
+
+[zh]
+near_quota = "备份空间已用 {percent}%（{used} / {quota}）。满了会自动保留最近的内容，历史内容仍在网盘「{folder}」里，随时可下载继续观看。"
+over_quota = "备份空间已满（已用 {used}，上限 {quota}），本轮有 {rejected} 项没能备份。已在网盘「{folder}」里的内容可下载后继续观看；想全量备份请清理旧备份或提高上限。"
+over_quota_single_too_big = " 超出上限的单项目前无法备份。"
+evict_stale = "内容已更新，旧备份作废"
+evict_incomplete = "分卷未传完且放不下，重新开始更省空间"
+evict_lru = "配额不足，按最久未访问淘汰"
+resume_hint = "「{title}」共 {size}：下载这些分卷（{parts}）后用 kuake-studio 解密导入，即可从上次的位置继续观看。"
+action_manage_quota = "manage_quota"
+
+[en]
+near_quota = "Backup storage is {percent}% used ({used} / {quota}). Old items stay in the \"{folder}\" folder on your drive — download them to keep watching."
+over_quota = "Backup storage is full ({used} / {quota}); {rejected} item(s) were not backed up. Anything already in \"{folder}\" can still be downloaded to keep watching. Clean up old backups or raise the limit for a full backup."
+over_quota_single_too_big = " A single item larger than the quota cannot be backed up."
+evict_stale = "Content changed, previous backup invalidated"
+evict_incomplete = "Partial upload does not fit, restarting is cheaper"
+evict_lru = "Quota exceeded, evicting least recently used"
+resume_hint = "\"{title}\" is {size} in total. Download these parts ({parts}), decrypt with kuake-studio and resume where you left off."
+action_manage_quota = "manage_quota"
