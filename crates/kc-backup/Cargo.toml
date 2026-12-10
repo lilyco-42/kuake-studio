@@ -1,0 +1,15 @@
+[package]
+name = "kc-backup"
+version = "0.1.0"
+edition = "2021"
+description = "收藏/点赞/进度的网盘自动备份策略引擎：分卷、去重、配额淘汰、限额提醒"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+thiserror = "2"
+
+
+[dev-dependencies]
+serde_json = "1"

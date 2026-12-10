@@ -60,10 +60,20 @@
                   WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
       </Component>
+
+      <!-- kuake:// 协议注册：网页里点「用 moji 打开」直接唤起本客户端。
+           写 HKCU\Software\Classes（无需管理员），卸载时随组件清除。 -->
+      <Component Id="KuakeProtocolComp" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\Classes\kuake" Type="string" Value="URL:kuake protocol" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\kuake" Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\kuake\DefaultIcon" Type="string" Value="[INSTALLFOLDER]kuake-studio.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\kuake\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]kuake-studio.exe&quot; &quot;%1&quot;" />
+      </Component>
     </DirectoryRef>
 
     <Feature Id="Main" Title="kuake-studio" Level="1">
       <ComponentRef Id="ShortcutComp" />
+      <ComponentRef Id="KuakeProtocolComp" />
       <ComponentGroupRef Id="Payload" />
     </Feature>
   </Product>

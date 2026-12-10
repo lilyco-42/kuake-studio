@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=moji 阅读器（kuake 链接）
+Comment=打开 kuake:// 链接：漫画/音乐资源与 P2P 交换房间
+Exec=kuake-studio %u
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/kuake;
+Categories=Network;Utility;

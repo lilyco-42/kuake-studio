@@ -1,5 +1,7 @@
 # Rust
 /target/
+crates/*/target/
+android/target/
 
 # 前端
 /frontend/node_modules/
@@ -33,3 +35,11 @@ kuake-cli-json*.json
 .DS_Store
 .idea/
 .vscode/
+
+# Electron 壳的依赖与试跑产物
+apps/moji-electron/node_modules/
+apps/moji-electron/.smoke/
+apps/moji-electron/dist/
+
+# 本地验证截图 / 一次性脚本（不进版本库）
+.inspect/
