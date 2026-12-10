@@ -54,7 +54,7 @@ lilyco = { git = "https://github.com/lilyco-42/lilyco", rev = "3f5ce094a893bd22d
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 阅读器内核（桌面宿主把它的路由并进本机 axum；http+sqlite 两个 feature 都开）
-moji-reader-core = { path = "crates/moji-reader-core", features = ["http", "sqlite", "p2p"], optional = true }
+moji-reader-core = { path = "crates/moji-reader-core", features = ["http", "sqlite", "p2p", "openapi"], optional = true }
 # 自建 Web 宿主（仅 desktop 特性）：不复用 lilyco-gui 的页面，只借执行/取消/进度语义
 axum = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"], optional = true }

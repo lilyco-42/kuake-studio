@@ -13,11 +13,14 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 default = []
 # 给桌面端 (Windows/Linux) 与 Android 的 C ABI 导出；纯 Rust 前端不必开
 ffi = ["dep:serde_json"]
+# OpenAPI 3.1 契约：让 `Id` 这类 newtype 能直接出现在 schema 里
+openapi = ["dep:utoipa"]
 
 [dependencies]
 url = "2"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
+utoipa = { version = "5", optional = true }
 serde_json = { version = "1", optional = true }
 
 [dev-dependencies]

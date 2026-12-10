@@ -56,6 +56,7 @@ pub enum ProtocolError {
 /// 资源 id（书籍 / 分享 / 房间号共用一套字符集）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Id(String);
 
 impl Id {

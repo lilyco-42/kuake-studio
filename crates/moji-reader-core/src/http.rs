@@ -185,6 +185,7 @@ struct ErrBody {
 /// 新增/更新一本书。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PutBook {
     pub id: String,
     pub title: String,
@@ -195,6 +196,7 @@ pub struct PutBook {
 /// 记录进度。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PutProgress {
     pub book: String,
     pub page: u32,
@@ -203,6 +205,7 @@ pub struct PutProgress {
 /// 查询单个字段的通用参数。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BookQuery {
     pub book: String,
     #[serde(default)]
@@ -212,29 +215,44 @@ pub struct BookQuery {
 /// 缓存查询：带 `book` 看单本明细，不带就看全库聚合。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct CacheQuery {
     #[serde(default)]
     pub book: Option<String>,
 }
 
+/// 书架响应：书 + 进度（两段一起给，前端一次渲染完）。
 #[derive(Serialize)]
-struct BooksBody {
-    books: Vec<Book>,
-    progress: Vec<crate::Progress>,
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BooksBody {
+    pub books: Vec<Book>,
+    pub progress: Vec<crate::Progress>,
 }
 
+/// 缓存账本响应（单本明细或全库聚合，字段相同）。
 #[derive(Serialize)]
-struct CacheBody {
-    pages: u32,
-    total: u32,
-    offline: bool,
-    used_bytes: u64,
-    max_bytes: u64,
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CacheBody {
+    pub pages: u32,
+    pub total: u32,
+    pub offline: bool,
+    pub used_bytes: u64,
+    pub max_bytes: u64,
 }
 
+/// 预取计划：本次建议预取的页码。
 #[derive(Serialize)]
-struct PrefetchBody {
-    pages: Vec<u32>,
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PrefetchBody {
+    pub pages: Vec<u32>,
+}
+
+/// 单本书的续读位置。
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ProgressBody {
+    pub book: Id,
+    pub page: u32,
 }
 
 fn parse_id(raw: &str) -> Result<Id, ReaderError> {
@@ -246,6 +264,7 @@ fn parse_id(raw: &str) -> Result<Id, ReaderError> {
 /// 导入一个 CBZ：扫出页数、登记书、记住源路径。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ImportReq {
     pub path: String,
 }
@@ -253,6 +272,7 @@ pub struct ImportReq {
 /// 取页参数（1 基页码，和书架/进度同一口径）。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PageQuery {
     pub book: String,
     pub page: u32,
@@ -292,6 +312,10 @@ fn bytes_response(bytes: Vec<u8>, mime: &str) -> Response {
         .into_response()
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/import", tag = "library",
+    summary = "导入 CBZ（扫页数 + 记源路径）",
+    request_body = ImportReq,
+    responses((status = 200, body = Book), (status = 400, body = ReaderError))))]
 async fn import_book(
     State(st): State<Shared>,
     Json(req): Json<ImportReq>,
@@ -351,6 +375,10 @@ async fn import_book(
 /// 取一页真字节：先看缓存文件（离线可读），没有再回源包解压。
 ///
 /// 回源时会**按真实字节数记账**——占位字节只存在于前端预取，真读过一次之后账本就是真的。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/page", tag = "library",
+    summary = "取一页图像（image/png 等原字节）",
+    params(("book" = String, Query, description = "书 id"), ("page" = u32, Query, description = "1 基页码")),
+    responses((status = 200, description = "图像字节", content_type = "image/png"), (status = 404, body = ReaderError))))]
 async fn get_page(
     State(st): State<Shared>,
     Query(q): Query<PageQuery>,
@@ -423,6 +451,31 @@ async fn get_page(
 ///
 /// 只做最小可用的 Atom：每本书一个 entry，acquisition 指向第一页；
 /// 真实分页交给客户端自己按 `page` 参数翻（OPDS 1.2 的分页扩展这里用不上）。
+/// OpenAPI 3.1 契约 JSON。前端 `openapi-typescript` 直接吃它。
+#[cfg(feature = "openapi")]
+#[cfg_attr(
+    feature = "openapi",
+    utoipa::path(
+        get,
+        path = "/openapi.json",
+        tag = "meta",
+        summary = "OpenAPI 3.1 契约",
+        responses((status = 200, description = "契约 JSON", content_type = "application/json"))
+    )
+)]
+async fn get_openapi() -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )],
+        crate::openapi::json(),
+    )
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/opds", tag = "library",
+    summary = "OPDS 1.2 目录（给第三方阅读器）",
+    responses((status = 200, description = "Atom XML", content_type = "application/atom+xml;profile=opds-catalog"))))]
 async fn get_opds(State(st): State<Shared>) -> Response {
     let g = st.read().await;
     // 没读过就按「刚刚知道这本书」算，别让客户端看到 1970 的更新时间。
@@ -541,6 +594,7 @@ pub struct SwapRuntime {
 /// 收到的一页。
 #[cfg(feature = "p2p")]
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SwapItem {
     pub book: String,
     pub page: u32,
@@ -550,12 +604,14 @@ pub struct SwapItem {
 
 #[cfg(feature = "p2p")]
 #[derive(serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SwapSdp {
     pub sdp: String,
 }
 
 #[cfg(feature = "p2p")]
 #[derive(serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SwapWant {
     pub book: String,
     pub page: u32,
@@ -563,6 +619,7 @@ pub struct SwapWant {
 
 #[cfg(feature = "p2p")]
 #[derive(serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SwapStateView {
     pub connected: bool,
     pub channel: bool,
@@ -754,6 +811,9 @@ fn apply_swap_policy_to_peer(peer: &mut crate::p2p::Peer, frame_bytes: usize) {
 }
 
 #[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/offer", tag = "swap",
+    summary = "发起方：生成 offer SDP",
+    responses((status = 200, body = SwapSdp), (status = 400, body = ReaderError))))]
 pub async fn swap_offer(State(st): State<Shared>) -> Result<Json<SwapSdp>, ReaderError> {
     let mut g = st.write().await;
     let mut peer = crate::p2p::Peer::new("127.0.0.1:0")?;
@@ -766,6 +826,10 @@ pub async fn swap_offer(State(st): State<Shared>) -> Result<Json<SwapSdp>, Reade
 }
 
 #[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/answer", tag = "swap",
+    summary = "加入方：吃下 offer，换出 answer",
+    request_body = SwapSdp,
+    responses((status = 200, body = SwapSdp), (status = 400, body = ReaderError))))]
 pub async fn swap_answer(
     State(st): State<Shared>,
     Json(req): Json<SwapSdp>,
@@ -782,6 +846,10 @@ pub async fn swap_answer(
 }
 
 #[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/finish", tag = "swap",
+    summary = "发起方：吃下 answer，完成握手",
+    request_body = SwapSdp,
+    responses((status = 204, description = "已应用"), (status = 400, body = ReaderError))))]
 pub async fn swap_finish(
     State(st): State<Shared>,
     Json(req): Json<SwapSdp>,
@@ -796,6 +864,10 @@ pub async fn swap_finish(
 }
 
 #[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/want", tag = "swap",
+    summary = "向对端要一页",
+    request_body = SwapWant,
+    responses((status = 204, description = "已请求"), (status = 409, body = ReaderError))))]
 pub async fn swap_want(
     State(st): State<Shared>,
     Json(req): Json<SwapWant>,
@@ -814,6 +886,9 @@ pub async fn swap_want(
 }
 
 #[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/swap/state", tag = "swap",
+    summary = "换页会话状态（轮询时顺带驱动 socket）",
+    responses((status = 200, body = SwapStateView))))]
 pub async fn swap_state(State(st): State<Shared>) -> Json<SwapStateView> {
     let mut g = st.write().await;
     g.pump_swap();
@@ -852,6 +927,9 @@ pub fn router(state: Shared) -> Router {
         .route("/api/reader/import", post(import_book))
         .route("/api/reader/page", get(get_page))
         .route("/opds", get(get_opds));
+    // 契约文档：只在 openapi feature 下挂，生产二进制默认不带。
+    #[cfg(feature = "openapi")]
+    let app = app.route("/openapi.json", get(get_openapi));
     // 只有开了 p2p 才挂这五条：默认 feature 下不该编进二进制。
     #[cfg(feature = "p2p")]
     let app = app
@@ -863,6 +941,9 @@ pub fn router(state: Shared) -> Router {
     app.with_state(state)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/shelf", tag = "shelf",
+    summary = "书架：所有书 + 进度",
+    responses((status = 200, body = BooksBody))))]
 async fn list_shelf(State(st): State<Shared>) -> Json<BooksBody> {
     let st = st.read().await;
     Json(BooksBody {
@@ -871,6 +952,10 @@ async fn list_shelf(State(st): State<Shared>) -> Json<BooksBody> {
     })
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/shelf", tag = "shelf",
+    summary = "新增/更新一本书",
+    request_body = PutBook,
+    responses((status = 204, description = "已写入"), (status = 400, body = ReaderError))))]
 async fn put_book(
     State(st): State<Shared>,
     Json(body): Json<PutBook>,
@@ -890,6 +975,10 @@ async fn put_book(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/progress", tag = "progress",
+    summary = "记录阅读进度",
+    request_body = PutProgress,
+    responses((status = 204, description = "已写入"), (status = 400, body = ReaderError))))]
 async fn put_progress(
     State(st): State<Shared>,
     Json(body): Json<PutProgress>,
@@ -902,19 +991,27 @@ async fn put_progress(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/progress/{book}", tag = "progress",
+    summary = "这本书读到第几页",
+    params(("book" = String, Path, description = "书 id")),
+    responses((status = 200, body = ProgressBody), (status = 404, body = ReaderError))))]
 async fn get_progress(
     State(st): State<Shared>,
     Path(book): Path<String>,
-) -> Result<Json<serde_json::Value>, ReaderError> {
+) -> Result<Json<ProgressBody>, ReaderError> {
     let id = parse_id(&book)?;
     let page = st.read().await.shelf.resume_page(&id)?;
-    Ok(Json(serde_json::json!({ "book": id, "page": page })))
+    Ok(Json(ProgressBody { book: id, page }))
 }
 
 /// 缓存账本：带 `book` 返回单本明细，不带则返回全库聚合。
 ///
 /// 书架页需要「整体占了多少额度」，阅读页需要「这本缓存了几页」——一个接口两种粒度，
 /// 免得前端为了一句统计再去遍历所有书。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/cache", tag = "cache",
+    summary = "缓存账本（带 book 看单本，不带看全库）",
+    params(("book" = Option<String>, Query, description = "书 id")),
+    responses((status = 200, body = CacheBody), (status = 400, body = ReaderError))))]
 async fn get_cache(
     State(st): State<Shared>,
     Query(q): Query<CacheQuery>,
@@ -948,12 +1045,17 @@ async fn get_cache(
 /// 登记一页已缓存（平台层写完文件后调）。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PutCachePage {
     pub book: String,
     pub page: u32,
     pub bytes: u64,
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/cache", tag = "cache",
+    summary = "登记一页已缓存，返回该淘汰的页",
+    request_body = PutCachePage,
+    responses((status = 200, body = Vec<Id>), (status = 400, body = ReaderError))))]
 async fn put_cache_page(
     State(st): State<Shared>,
     Json(body): Json<PutCachePage>,
@@ -977,6 +1079,10 @@ async fn put_cache_page(
     Ok(Json(evict_ids))
 }
 
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/prefetch", tag = "cache",
+    summary = "预取计划",
+    params(("book" = String, Query, description = "书 id"), ("page" = Option<u32>, Query, description = "当前页，缺省用续读位置")),
+    responses((status = 200, body = PrefetchBody), (status = 404, body = ReaderError))))]
 async fn get_prefetch(
     State(st): State<Shared>,
     Query(q): Query<BookQuery>,
