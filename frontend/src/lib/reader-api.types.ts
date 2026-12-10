@@ -26,6 +26,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/reader/env": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 运行环境（平台 + 库目录 + 导入示例路径） */
+        get: operations["get_env"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reader/import": {
         parameters: {
             query?: never;
@@ -273,6 +290,15 @@ export interface components {
         CacheQuery: {
             book?: string | null;
         };
+        /** @description 运行环境：让界面能给出「这台机器上真实可用的」导入路径示例。 */
+        EnvBody: {
+            /** @description 阅读器库目录（书架库、页缓存、CBZ 都相对它解析）；没配时为空串 */
+            home: string;
+            /** @description 导入路径示例：`<home>/onepiece.cbz` */
+            import_example: string;
+            /** @description `linux` / `windows` / `macos` / `android` / `ios` / `ohos` */
+            platform: string;
+        };
         /** @description 资源 id（书籍 / 分享 / 房间号共用一套字符集）。 */
         Id: string;
         /** @description 导入一个 CBZ：扫出页数、登记书、记住源路径。 */
@@ -458,6 +484,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
+    get_env: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvBody"];
                 };
             };
         };
