@@ -144,13 +144,24 @@ docs/                  PROTOCOL / READER / ELECTRON / CRATES / DEVELOPMENT-STAND
 | P5 ✅ | P2P 换页（str0m / WebRTC DataChannel） | **已完成**：五条 `swap` 路由 + 手动信令 + 两进程实测换 3 页 |
 | P6 ✅ | Android：JNI 壳 + 系统 WebView + 双 ABI APK | **已完成**：模拟器装包，`/api/reader/*` 与 `swap/offer` 在设备上跑通 |
 
+P1–P6 之后的增量（都已进 main）：
+
+| 增量 | 内容 | 证据 |
+| --- | --- | --- |
+| ✅ OpenAPI 3.1 契约 | `specs/openapi.json` 由 Rust 类型派生，前端类型生成 + CI 漂移门禁 | PR #3，`api:check` |
+| ✅ 跨 NAT（STUN srflx） | `stun.rs` + `Peer::gather_reflexive`，`[swap] bind` / `stun_servers` | PR #4，srflx 进 SDP 的单测 |
+| ✅ 导入路径按环境生成 | `GET /api/reader/env`，前端 placeholder 不再写死 `/home/me/…` | PR #5，真机 UI 实测 |
+| ✅ 真安装包 | electron-builder AppImage + NSIS `.exe`，CI 用 xvfb / win-unpacked 真跑冒烟 | PR #6，两个 job 各出 artifact |
+
+**仍未做**：TURN 中继（对称 NAT / 企业防火墙）；`swap` 只有手动信令，没有信令服务器。
+
 已知坑补充：打包后的 Electron 二进制把未知开关当参数错误（`--smoke` 会报 `bad option`），
 冒烟用 `MOJI_SMOKE=1`；冒烟「静默返回 0」通常是上次的壳还占着单实例锁，先清进程再跑。
 
 已知坑补充：绑定 `0.0.0.0` 时**不能**拿 `0.0.0.0` 当 ICE 候选（对端回连不了）——
 `Peer::new` 会用默认路由出口 IP 替换它；STUN 拿不到公网地址只降级为 host 候选，不报错。
 
-每阶段结束跑一次全量 `cargo test --locked --workspace`，再补两个 crate 的 `--features` 版本（共 152），并把新增测试数写进提交说明。
+每阶段结束跑一次全量 `cargo test --locked --workspace`（当前 167），再补 `cargo test -p moji-reader-core --features p2p,sqlite,http,openapi`（当前 59），并把新增测试数写进提交说明。
 
 ---
 
