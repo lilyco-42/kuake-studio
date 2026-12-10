@@ -193,7 +193,7 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun run test
-          bun run api:check
+          bun run i18n:check
           bun run build
 
       # ── Windows ─────────────────────────────────────────────────────
