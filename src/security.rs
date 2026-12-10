@@ -27,8 +27,9 @@ const PROTECTED_POST: &[&str] = &[
     "/api/commercial/refresh",
 ];
 /// 扫码登录会改本机凭据，POST 必须同样带令牌 + 回环 Origin。
-/// 登录前缀 + moji 阅读器：后者会写本机书架库（书架/进度/缓存账本），同样只准带令牌的同源调用。
-const PROTECTED_PREFIXES: &[&str] = &["/api/login/", "/api/reader/"];
+///
+/// （阅读器的 `/api/reader/*` 前缀原来也在这里，moji 拆成独立 app 后一并搬走了。）
+const PROTECTED_PREFIXES: &[&str] = &["/api/login/"];
 
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim().to_ascii_lowercase();

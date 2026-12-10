@@ -746,66 +746,6 @@ pub fn build_state(registry: Registry, token: String, dist: std::path::PathBuf) 
     })
 }
 
-/// moji 书架库目录。
-///
-/// `KUAKE_STUDIO_MOJI_HOME` 优先：冒烟脚本与多实例测试各自用自己的库，不碰真实书架；
-/// 否则落到 `~/.config/kuake-studio/moji`（与 license.json 同一层，卸载时可一并清）。
-fn moji_home() -> std::path::PathBuf {
-    if let Ok(p) = std::env::var("KUAKE_STUDIO_MOJI_HOME") {
-        let p = p.trim();
-        if !p.is_empty() {
-            return std::path::PathBuf::from(p);
-        }
-    }
-    crate::commercial::config_home().join("moji")
-}
-
-/// 组装阅读器路由：内存态 + SQLite 书架库。
-///
-/// 打不开库时**不阻断启动**——退回纯内存模式并打一行警告，比让整个客户端起不来好：
-/// 用户此时至少还能浏览网盘，只是书架不落盘。
-fn build_reader_router(host: Arc<AppState>) -> axum::Router {
-    use moji_reader_core::http::{router as reader_router, ReaderState};
-
-    let cfg = moji_reader_core::ReaderConfig::builtin();
-    let dir = moji_home();
-    let db = dir.join("moji.db");
-    let reader_state = if std::fs::create_dir_all(&dir).is_ok() {
-        match moji_reader_core::store::Store::open(&db) {
-            Ok(store) => match ReaderState::open(&cfg, store) {
-                Ok(st) => st,
-                Err(err) => {
-                    eprintln!("[moji] 读取书架失败，本次会话不落盘：{err}");
-                    ReaderState::from_config(&cfg)
-                }
-            },
-            Err(err) => {
-                eprintln!(
-                    "[moji] 打不开书架库 {}，本次会话不落盘：{err}",
-                    db.display()
-                );
-                ReaderState::from_config(&cfg)
-            }
-        }
-    } else {
-        eprintln!("[moji] 建不了目录 {}，本次会话不落盘", dir.display());
-        ReaderState::from_config(&cfg)
-    };
-
-    // 合并进来的子 router 不会继承外层 `.layer()`，所以这里挂一份同款 guard：
-    // 否则 /api/reader/* 就成了唯一绕过「回环 Host + 令牌」的入口。
-    // 库目录要给到 core：页缓存落盘（pages/）与 CBZ 取页都相对它解析。
-    let reader_state = reader_state.with_home(&dir);
-    // STUN 地址写错/解析不动时，启动就说清楚——否则用户只会看到「跨网连不上」。
-    #[cfg(feature = "p2p")]
-    for raw in &reader_state.swap_net.warned {
-        eprintln!("[moji] swap.stun_servers 里的地址用不了，已忽略：{raw}");
-    }
-    reader_router(Arc::new(tokio::sync::RwLock::new(reader_state))).layer(
-        axum::middleware::from_fn_with_state(host, crate::security::guard),
-    )
-}
-
 pub async fn serve(state: Arc<AppState>, port: u16) -> std::io::Result<()> {
     // 凭据恢复的唯一入口：桌面 main.rs 与 Android JNI（android/src/lib.rs）都从这里起服务。
     //
@@ -816,8 +756,6 @@ pub async fn serve(state: Arc<AppState>, port: u16) -> std::io::Result<()> {
     // 放在 serve() 里，任何「跑本机服务」的宿主都自动具备，不会再有第三处漏掉。
     // 走 FFI 的 iOS / 鸿蒙宿主不经过 serve()，它们按设计由宿主自己注入凭据。
     crate::kuake::load_env_fallback();
-
-    let reader_app = build_reader_router(Arc::clone(&state));
 
     let app = Router::new()
         .route("/api/boot", get(api_boot))
@@ -844,9 +782,7 @@ pub async fn serve(state: Arc<AppState>, port: u16) -> std::io::Result<()> {
             Arc::clone(&state),
             crate::security::guard,
         ))
-        .with_state(Arc::clone(&state))
-        // 阅读器路由自带同款 guard（见 build_reader_router），两边并起来才是完整站点。
-        .merge(reader_app);
+        .with_state(Arc::clone(&state));
 
     // 云端推送：只有显式设了 URL 才起后台轮询；间隔每次从（可被远端白名单改的）配置读。
     if state.commercial.read().unwrap_or_else(|e| e.into_inner())["cloud"]["enabled"]

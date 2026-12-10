@@ -60,17 +60,6 @@ jobs:
       - name: cargo test
         run: cargo test --locked
 
-      - name: cargo test（阅读器含 OpenAPI 契约）
-        run: cargo test --locked -p moji-reader-core --features openapi
-
-      # 契约快照过期 = 前端生成的类型过期，在 CI 里直接红掉
-      - name: OpenAPI 契约快照一致
-        run: |
-          set -euo pipefail
-          cargo run -q -p moji-reader-core --features openapi --example dump_openapi > "$RUNNER_TEMP/openapi.json"
-          diff -u specs/openapi.json "$RUNNER_TEMP/openapi.json"
-
-      # 移动 / 鸿蒙用 --no-default-features：不编 axum/tokio，只留核心库 + C ABI
       - name: cargo test（无 desktop 特性）
         run: cargo test --locked --no-default-features --lib
 
@@ -204,7 +193,7 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun run test
-          bun run api:check
+          bun run i18n:check
           bun run build
 
       # ── Windows ─────────────────────────────────────────────────────
@@ -750,236 +739,9 @@ jobs:
   # 用 aapt2 + javac + d8 + zipalign + apksigner 纯命令行打包，
   # 与 package 里的 android-arm64 静态库包并存：那个给宿主 App 链接，
   # 这个给普通用户双击图标即用（arm64 真机 + x86_64 模拟器同一份 APK）。
-  android-apk:
-    name: android-apk
-    needs: check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,x86_64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android-apk
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.4"
-
-      - name: 前端依赖切到官方源
-        shell: bash
-        run: |
-          node -e '
-            const fs = require("fs");
-            for (const f of ["frontend/bun.lock", "frontend/bunfig.toml"]) {
-              if (!fs.existsSync(f)) continue;
-              fs.writeFileSync(f, fs.readFileSync(f, "utf8")
-                .replaceAll("https://registry.npmmirror.com/", "https://registry.npmjs.org/"));
-            }
-          '
-
-      - name: 构建前端
-        working-directory: frontend
-        run: |
-          bun install --frozen-lockfile
-          bun run typecheck
-          bun run test
-          bun run api:check
-          bun run build
-
-      - name: 环境自检（NDK / build-tools / JDK）
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
-          ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/ndk/*/ || true
-          ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/build-tools/*/ || true
-          java -version
-
-      - name: 交叉编译 JNI 库（arm64 + x86_64）
-        shell: bash
-        run: ./android/tools/build-jni.sh aarch64-linux-android x86_64-linux-android
-
-      - name: 打包签名 APK
-        shell: bash
-        run: ./android/tools/build-apk.sh
-
-      - name: 自检（APK 结构 / 签名 / 双 ABI）
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk=$(ls -1 pkg/*.apk | head -1)
-          test -s "$apk"
-          BT=$(ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/build-tools/*/ | sort -V | tail -1)
-          "$BT/aapt" dump badging "$apk" | grep -E "package:|sdkVersion|targetSdkVersion|application-label|native-code"
-          # versionName 必须等于 Cargo.toml 版本：manifest 不硬编码，靠 aapt2 link 注入，
-          # 这里在 CI 里反查一遍，防止再次出现「代码发了新版、包里还是旧版本号」的静默漂移。
-          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          test -n "$ver"
-          "$BT/aapt" dump badging "$apk" | grep -F "versionName='$ver'" >/dev/null \
-            || { echo "APK versionName 与 Cargo.toml 不一致（期望 $ver）" >&2; exit 1; }
-          echo "APK versionName=$ver 与 Cargo.toml 一致"
-          "$BT/apksigner" verify --verbose --min-sdk-version 24 "$apk"
-          unzip -l "$apk" | grep -E "AndroidManifest.xml|classes.dex|assets/dist.zip|lib/.*libkuake_studio_jni.so"
-          # 两个 ABI 缺一不可（arm64 真机 + x86_64 模拟器）
-          abis=$(unzip -l "$apk" | grep -c "lib/.*libkuake_studio_jni.so")
-          echo "ABI 数量: $abis"
-          test "$abis" -ge 2
-          ls -l pkg/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-apk
-          path: pkg/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-  # ── 打标签时发布到 Releases ──────────────────────────────────────────
-  # ── Electron 壳：真安装包（AppImage / NSIS exe）───────────────────
-  # 上面 package 出的是「Rust 二进制 + 便携 zip / WiX MSI」；这里出的是带 Electron
-  # 运行时的壳版本（统一 kuake:// 深链、自动拉起后端）。两套并存：轻量版给老用户，
-  # 壳版给要被浏览器/系统当成「一个应用」的场合。
-  electron-linux:
-    name: electron-linux-appimage
-    needs: check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: electron-linux
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.4"
-
-      - name: 前端依赖切到官方源
-        run: |
-          node -e '
-            const fs = require("fs");
-            for (const f of ["frontend/bun.lock", "frontend/bunfig.toml"]) {
-              if (!fs.existsSync(f)) continue;
-              const s = fs.readFileSync(f, "utf8")
-                .replaceAll("https://registry.npmmirror.com/", "https://registry.npmjs.org/");
-              fs.writeFileSync(f, s);
-            }'
-
-      - name: 构建前端
-        working-directory: frontend
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-
-      - name: 构建后端（musl，静态链接）
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq musl-tools
-          cargo build --release --locked --bin kuake-studio --target x86_64-unknown-linux-musl
-          # electron-builder 读的是 target/release（不带 target 三元组），这里对齐一下
-          mkdir -p target/release
-          cp target/x86_64-unknown-linux-musl/release/kuake-studio target/release/kuake-studio
-
-      - name: 打 AppImage
-        working-directory: apps/moji-electron
-        run: |
-          npm ci --no-audit --no-fund
-          npx electron-builder --linux AppImage
-
-      - name: 冒烟（真跑打好的 AppImage）
-        run: |
-          sudo apt-get install -y -qq xvfb
-          cd apps/moji-electron
-          # electron-builder 解包出来的 chrome-sandbox 不是 root:4755，CI 里直接用会被内核拒绝
-          sudo chown root:root dist/linux-unpacked/chrome-sandbox
-          sudo chmod 4755 dist/linux-unpacked/chrome-sandbox
-          rm -rf "$RUNNER_TEMP/moji-home" && mkdir -p "$RUNNER_TEMP/moji-home"
-          # 打包后的二进制会把未知开关当参数错，所以用环境变量触发冒烟
-          env -u ELECTRON_RUN_AS_NODE HOME="$RUNNER_TEMP/moji-home" MOJI_SMOKE=1 \
-            xvfb-run -a ./dist/linux-unpacked/moji-electron | tee "$RUNNER_TEMP/smoke.log"
-          grep -q '"hasBridge":true' "$RUNNER_TEMP/smoke.log"
-          grep -q '"ok":true' "$RUNNER_TEMP/smoke.log"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: moji-appimage
-          path: apps/moji-electron/dist/*.AppImage
-
-  electron-windows:
-    name: electron-windows-nsis
-    needs: check
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: electron-windows
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.4"
-
-      - name: 前端依赖切到官方源
-        shell: bash
-        run: |
-          node -e '
-            const fs = require("fs");
-            for (const f of ["frontend/bun.lock", "frontend/bunfig.toml"]) {
-              if (!fs.existsSync(f)) continue;
-              const s = fs.readFileSync(f, "utf8")
-                .replaceAll("https://registry.npmmirror.com/", "https://registry.npmjs.org/");
-              fs.writeFileSync(f, s);
-            }'
-
-      - name: 构建前端
-        working-directory: frontend
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-
-      - name: 构建后端
-        run: cargo build --release --locked --bin kuake-studio
-
-      - name: 打 NSIS 安装包（.exe）
-        working-directory: apps/moji-electron
-        shell: bash
-        run: |
-          npm ci --no-audit --no-fund
-          # extraResources 里 kuake-studio 与 kuake-studio.exe 两条并列，源不存在只警告不失败，
-          # Windows 自然命中后者。别用 `-c.extraResources[0].from=…`：electron-builder 的 CLI
-          # 不认数组下标（unknown property 'extraResources[0]'）。
-          npx electron-builder --win nsis
-
-      - name: 冒烟（解包后的壳能拉起后端）
-        working-directory: apps/moji-electron
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $env:MOJI_SMOKE = "1"
-          $env:MOJI_BACKEND = (Resolve-Path "../../target/release/kuake-studio.exe")
-          $out = & ".\dist\win-unpacked\moji.exe" 2>&1 | Out-String
-          Write-Host $out
-          if ($out -notmatch '"hasBridge":true') { throw "冒烟失败：桥没注入" }
-          if ($out -notmatch '"ok":true') { throw "冒烟失败：阅读器接口不通" }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: moji-nsis
-          path: apps/moji-electron/dist/*.exe
-
   release:
     name: release
-    needs: [package, android-apk, ios-arm64]
+    needs: [package, ios-arm64]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
     runs-on: ubuntu-latest
     steps:
@@ -1014,7 +776,7 @@ jobs:
           echo "发布 $TAG 到 $REPO"
           # 用 --notes-file + 单引号：--notes "..." 里的反引号会被 bash 当命令替换吃掉，文案里的文件名会整个消失
           {
-            echo "夸克网盘客户端 $TAG：桌面三平台安装包 + Android APK + iOS / 鸿蒙进程内原生库。"
+            echo "夸克网盘客户端 $TAG：桌面三平台安装包 + iOS / 鸿蒙进程内原生库。"
             echo
             if [ -f "docs/releases/$TAG.md" ]; then
               cat "docs/releases/$TAG.md"
@@ -1025,17 +787,10 @@ jobs:
               '- Linux：`kuake-studio-*-linux-x64.tar.gz` 解压后运行一次 `./install.sh`（桌面图标 + 开机自启，双击即用）' \
               '- Linux 升级：v0.5.2–0.5.6 装过的旧 `systemd --user` 登录项由 `./install.sh` 自动清理，开机自启只留托盘勾选框控制的那一份' \
               '- macOS：`kuake-studio-*-macos-universal.tar.gz` 或解压出的 `kuake-studio.app`（未签名，首次打开需右键 → 打开）' \
-              '- Android：`kuake-studio-*-android.apk` 直接装（arm64 真机 + x86_64 模拟器同一份，debug 签名）' \
               '' \
               '桌面三平台启动后都会自动打开浏览器，用户无需知道 IP / 端口（服务只监听 127.0.0.1:8787）。' \
               '首次运行在「账号」页点「扫码登录」用夸克 App 扫一下即可；也可设置 `KUAKE_COOKIE` 或写进 `~/.config/kuake/.env`。' \
               '默认走内置原生夸克 API，无需安装 kuake CLI；设 KUAKE_STUDIO_BACKEND=cli 才回退到子进程。' \
-              '' \
-              '### Android APK 怎么用' \
-              '' \
-              '- 传到手机点开安装，首次需允许「安装未知来源应用」；装完点图标即用。' \
-              '- App 内是 WebView + 进程内 axum，界面与桌面包完全一致；arm64 真机与 x86_64 模拟器同一份包。' \
-              '- debug 自签名、不上应用商店；扫码登录在 App 里同样可用。' \
               '' \
               '### 给宿主 App 链的静态库' \
               '' \
@@ -1046,7 +801,9 @@ jobs:
               '这三个包不是可安装的 App，也没有应用商店签名。宿主 App 用 JNI / Swift / NAPI 把 libkuake_studio.a' \
               '链进原生层，自己用 WebView 渲染前端 dist；启动时先调 kuake_studio_set_cookie 注入夸克凭据，' \
               '再调 kuake_studio_schemas / kuake_studio_call 驱动同一套命令。' \
-              '库不启动 HTTP 服务、不打开浏览器、不读本机 .env；要装到手机上用请下 APK。'
+              '库不启动 HTTP 服务、不打开浏览器、不读本机 .env。' \
+              '' \
+              '漫画阅读器（moji）已拆成独立项目：https://github.com/lilyco-42/moji'
           } > release-notes.md
           # 生成 SHA256SUMS：先删旧的，避免把上一轮清单算进来
           rm -f dist/SHA256SUMS
