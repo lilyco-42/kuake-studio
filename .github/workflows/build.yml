@@ -897,6 +897,9 @@ jobs:
         run: |
           sudo apt-get install -y -qq xvfb
           cd apps/moji-electron
+          # electron-builder 解包出来的 chrome-sandbox 不是 root:4755，CI 里直接用会被内核拒绝
+          sudo chown root:root dist/linux-unpacked/chrome-sandbox
+          sudo chmod 4755 dist/linux-unpacked/chrome-sandbox
           rm -rf "$RUNNER_TEMP/moji-home" && mkdir -p "$RUNNER_TEMP/moji-home"
           # 打包后的二进制会把未知开关当参数错，所以用环境变量触发冒烟
           env -u ELECTRON_RUN_AS_NODE HOME="$RUNNER_TEMP/moji-home" MOJI_SMOKE=1 \
@@ -952,10 +955,11 @@ jobs:
         shell: bash
         run: |
           npm ci --no-audit --no-fund
-          # Windows 上后端叫 kuake-studio.exe，extraResources 的 from/to 都要带后缀
-          npx electron-builder --win nsis \
-            -c.extraResources[0].from=../../target/release/kuake-studio.exe \
-            -c.extraResources[0].to=kuake-studio.exe
+          # extraResources 里写的是跨平台固定名 kuake-studio；Windows 的产物带 .exe，
+          # 复制一份成固定名（壳的 resolveBackend 两种名字都认）。别用 `-c.extraResources[0]`，
+          # electron-builder 的 CLI 不认这种数组下标写法（会报 unknown property）。
+          cp ../../target/release/kuake-studio.exe ../../target/release/kuake-studio
+          npx electron-builder --win nsis
 
       - name: 冒烟（解包后的壳能拉起后端）
         working-directory: apps/moji-electron

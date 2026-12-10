@@ -47,10 +47,15 @@ function readLinkFromArgv(argv) {
 
 /** 找后端可执行文件：环境变量 > 随包 resources > PATH。 */
 function resolveBackend() {
+  const res = process.resourcesPath || '';
+  // 两种文件名都试：CI 在 Windows 上把 kuake-studio.exe 按跨平台固定名 kuake-studio 放进来，
+  // 而开发机的 target/release 里一定带 .exe —— 谁的命名习惯都不该让壳找不到后端。
   const candidates = [
     process.env.MOJI_BACKEND,
-    path.join(process.resourcesPath || '', 'kuake-studio' + (IS_WIN ? '.exe' : '')),
-    path.join(__dirname, '..', '..', '..', 'target', 'release', 'kuake-studio' + (IS_WIN ? '.exe' : '')),
+    path.join(res, 'kuake-studio'),
+    path.join(res, 'kuake-studio.exe'),
+    path.join(__dirname, '..', '..', '..', 'target', 'release', 'kuake-studio'),
+    path.join(__dirname, '..', '..', '..', 'target', 'release', 'kuake-studio.exe'),
   ].filter(Boolean);
   return candidates.find((p) => {
     try {
