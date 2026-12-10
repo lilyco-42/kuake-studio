@@ -351,3 +351,34 @@ cd frontend && bun run api:types    # = bunx openapi-typescript ../specs/openapi
 - 桌面二进制默认带（`GET /openapi.json` 可用）；
 - `--no-default-features --lib`（Android/iOS/OHOS 静态库）不编 utoipa，体积零增长；
 - 契约里 `Id` 出现在 schema 上，是 `kuake-protocol` 的 `openapi` feature 把它导出的 newtype。
+
+## 跨 NAT：STUN 拿 srflx 候选（`swap.stun_servers` / `swap.bind`）
+
+P5 之前只有 host candidate —— 两端在同一个 NAT 后面才能连上。家宽/移动网下这等于不可用。
+现在补了最小一步：**问 STUN 要公网地址，登记成 srflx 候选**。
+
+```
+moji.toml
+[swap]
+bind = "127.0.0.1:0"                                        # 跨机换页改成 "0.0.0.0:0"
+stun_servers = ["stun.l.google.com:19302"]                  # 留空 = 只发 host 候选
+```
+
+实现要点（`crates/moji-reader-core/src/stun.rs` + `p2p.rs::gather_reflexive`）：
+
+- **同一个 socket** 发 Binding Request：换 socket 拿到的公网端口是另一个，候选就废了。
+- 只认 `XOR-MAPPED-ADDRESS`（旧 `MAPPED-ADDRESS` 兜底），校验 magic cookie 与事务 id（迟到包直接丢）。
+- 绑定 `0.0.0.0` 时**不能**把 `0.0.0.0` 当候选（对端无法回连）：换成「默认路由出口 IP」
+  （`connect` 一个公网地址让内核选接口，不发包）。
+- 默认 `bind = 127.0.0.1:0`：换页端口一旦开到外网网卡，同局域网谁都能往里发包，
+  所以「跨机」必须显式改配置，不默认敞开。
+- 拿不到公网地址**不致命**：`log_reflexive` 在 `GET /api/reader/swap/state` 的 `log` 里写
+  「STUN 没拿到公网地址（只发 host 候选，跨网会连不上）」，会话照常能起。
+
+实测（本机假 STUN 服务器，`p2p::tests::stun_gathering_puts_srflx_candidate_in_offer`）：
+gather 回来的地址进 `reflexive_addrs()`，且生成的 offer SDP 里出现 `a=candidate:… typ srflx`；
+拿不到时 offer 只有 `typ host`，不 panic、不阻塞。
+
+**没做的**：TURN。中继要分配、鉴权、租约，是另一套状态机；接口留好了——
+`Peer` 里加 `Candidate::relayed(...)` + `add_local_candidate` 即可，不用动上层。
+对称 NAT / 企业防火墙仍需要它。
