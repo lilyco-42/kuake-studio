@@ -100,7 +100,7 @@ Linux 的 `./install.sh` 把程序装到 `~/.local/opt/kuake-studio`，生成桌
 **App 进程内**（`127.0.0.1`），UI 交给 WebView，所以用户看到的是同一个界面、同一套命令。
 
 iOS / 鸿蒙以及 `*-android-arm64.tar.gz` 这三个是**进程内 FFI 原生库**，不是可安装的 App、
-没有应用商店签名：同一套 lilyco Registry / 25 条命令 / 前端 `dist/` 全部复用，只是不启 HTTP、
+没有应用商店签名：同一套 lilyco Registry / 26 条命令 / 前端 `dist/` 全部复用，只是不启 HTTP、
 不开浏览器、不生成一次性令牌，宿主在进程内直接调 C ABI。
 
 宿主接法（`include/kuake_studio.h`，6 个函数，全部 UTF-8 / NULL 安全）：
@@ -109,7 +109,7 @@ iOS / 鸿蒙以及 `*-android-arm64.tar.gz` 这三个是**进程内 FFI 原生�
 #include "kuake_studio.h"
 
 kuake_studio_set_cookie(cookie_utf8);        // 1) 启动后先注入凭据，成功返回 0
-char *schemas = kuake_studio_schemas();      // 2) 25 条命令的 JSON schema 数组
+char *schemas = kuake_studio_schemas();      // 2) 26 条命令的 JSON schema 数组
 char *out = kuake_studio_call("user", "{}"); // 3) 同步执行，返回标准信封
 kuake_studio_free(out);
 kuake_studio_free(schemas);
@@ -186,12 +186,13 @@ KUAKE_STUDIO_APK_DEBUGGABLE=1 ./android/tools/build-apk.sh   # → pkg/kuake-stu
 ./run.sh --cli list --path / --json             # 单个 JSON 结果
 ./run.sh --cli list --path / --json-stream      # 事件流
 ./run.sh --cli upload --file ~/a.zip --dest /03_项目与资料/a.zip
+./run.sh --cli upload-url --url https://example.com/a.zip --dest /03_项目与资料/a.zip
 ./run.sh --cli list --help                      # 每个命令的 --help 都由 schema 生成
 ./run.sh --cli share --path=/x --days 7 --passcode       # 生成提取码（passcode 是 flag）
 KUAKE_STUDIO_BACKEND=cli ./run.sh --cli list --path / --json  # 回退到本机 kuake 子进程
 ./run.sh --cli search --q README --json        # 全盘搜索文件名（仅内置原生后端）
 ./run.sh --mcp                                  # 以 MCP server 暴露给 AI
-./run.sh --schema                               # 打印 25 个命令的 JSON Schema
+./run.sh --schema                               # 打印 26 个命令的 JSON Schema
 ./run.sh --cli list --openai-tool               # 顺便白送 OpenAI/Anthropic/Gemini tool 定义
 ```
 
@@ -258,7 +259,7 @@ kuake-studio --cli list --path / --json
 kuake-studio --cli download --path "/03_项目与资料/a.zip" --dest ~/Downloads
 kuake-studio --cli upload --file ~/a.zip --dest /03_项目与资料/a.zip
 kuake-studio --mcp          # 作为 MCP server 暴露给 AI
-kuake-studio --schema       # 打印 25 条命令的 JSON Schema
+kuake-studio --schema       # 打印 26 条命令的 JSON Schema
 ```
 
 ### 8. 图标与快捷启动（v0.5.14）
@@ -277,7 +278,7 @@ kuake-studio --schema       # 打印 25 条命令的 JSON Schema
 
 | 页面 | 能力 |
 | --- | --- |
-| 文件 | 目录浏览、面包屑/历史栈、排序（名称/时间/大小）、新建文件夹、上传（可选**上传前加密**）、**拖拽上传（整个文件夹保留层级，v0.5.9）**、重命名、移动、复制、删除、详情、下载、**解密到本机**、创建分享、**勾选多选后批量移动 / 复制 / 删除**（v0.5.6） |
+| 文件 | 目录浏览、面包屑/历史栈、排序（名称/时间/大小）、新建文件夹、上传（可选**上传前加密**）、**URL 直传（不落盘）**、**拖拽上传（整个文件夹保留层级，v0.5.9）**、重命名、移动、复制、删除、详情、下载、**解密到本机**、创建分享、**勾选多选后批量移动 / 复制 / 删除**（v0.5.6） |
 | 搜索 | **全盘按文件名搜索**、命中高亮、完整路径反查、复制路径、跳到所在目录、分页加载（v0.4.0） |
 | 分享 | 我的分享列表（有效期/浏览/转存）、复制链接、浏览器打开、取消分享、转存他人分享 |
 | 回收站 | 最近删除列表（删除时间/剩余天数）、勾选后**批量恢复**、**永久删除**、分页加载（v0.5.5） |
@@ -286,7 +287,7 @@ kuake-studio --schema       # 打印 25 条命令的 JSON Schema
 | 关于 / 赞助 | 联系方式、赞助二维码（同源加载）、名利选其一、许可与商用口径、赞助授权解锁去广告、云端推送开关（v0.5.11） |
 | 全站 | 中文 / English 一键切换，五个业务视图与日志同语言（v0.5.12）；**80%–160% 界面缩放 + Ctrl +/-/0 快捷键**（v0.5.13） |
 
-25 个命令：`list` `info` `search` `user` `version` `download` `share-list` `recycle-list` `create` `upload`
+26 个命令：`list` `info` `search` `user` `version` `download` `share-list` `recycle-list` `create` `upload`
 `move` `copy` `rename` `delete` `share` `share-delete` `share-save` `recycle-restore`
 `recycle-purge` `encrypt` `decrypt` `login` `batch-delete` `batch-move` `batch-copy`。
 
@@ -548,7 +549,7 @@ v0.5.13 起 `download` 直链落盘带自动重试：
 
 发版产物也跑过运行态：从 `kuake-studio-0.5.6-linux-x64.tar.gz` 解出的原生二进制
 用 `start.sh --port 8795` 起在回环上，`/api/boot` 报 `version=0.5.6 / backend=native`，
-`GET /` 返回内嵌前端、`GET /api/schema` 返回 25 条命令（含 3 条 `batch-*`）；
+`GET /` 返回内嵌前端、`GET /api/schema` 返回 26 条命令（含 3 条 `batch-*` 与 `upload-url`）；
 真账号 `user` / `list` / `search`（不传 `size` 仍回 18 条）/ `share-list` 全 OK，
 三条批量命令喂不存在的路径都在发写请求之前整体中止，报「找不到路径」而不留半成品。
 `node tools/verify-release.mjs --tag v0.5.6 --json` 110 项全过（APK `versionName=0.5.6`、
@@ -566,7 +567,7 @@ v0.5.13 起 `download` 直链落盘带自动重试：
    ▼
 axum 0.8 (127.0.0.1 only, 回环 Host/Origin 校验 + 常量时间令牌)
    ▼
-lilyco Registry (25 个 #[derive(App)] 命令, SafetyTier T0 只读 / T1 需确认)
+lilyco Registry (26 个 #[derive(App)] 命令, SafetyTier T0 只读 / T1 需确认)
    ▼
 内置原生夸克 API（src/quark.rs：reqwest 直连官方 HTTP；cookie 来自 .env）
    └─ 可选 KUAKE_STUDIO_BACKEND=cli → kuake CLI 子进程（argv 数组、可取消、900s 超时）
@@ -598,6 +599,11 @@ v0.5.5 新增 `recycle-list` / `recycle-restore` / `recycle-purge` 三条回收�
 - 上传实现了 `upload/pre → update/hash（秒传）→ 分片 PUT → CompleteMultipartUpload → finish`：
   4 MiB 分片、第 2 片起带 `X-Oss-Hash-Ctx`（手写 SHA1 中间态，含 `Nl/Nh` 高低 32 位拆分）、
   commit 的 `Content-MD5` 与 `x-oss-callback` 都按 OSS 签名要求构造。
+- **无落盘 URL 直传 `upload-url`**：`upload-url --url <http(s) URL> --dest /dir/name.ext [--cookie ...] [--referer ...]`
+  （Web 文件页工具栏也有「URL 上传」入口）。本地后端直接流式读取源地址计算 MD5/SHA1 并走秒传检测；
+  未命中秒传时重新 GET 同一 URL，按 4 MiB 分片直接 PUT 到 OSS，再在 commit 前校验第二遍摘要与第一遍一致，
+  全程不写本机临时文件。可选 `cookie` / `referer` 只保存在进程内存中，不写日志、不入网盘；日志中的 URL
+  会去掉查询串与凭据。仅内置原生后端支持（`KUAKE_STUDIO_BACKEND=cli` 会明确报错）。
 - 下载用完整的浏览器 Cookie + `Chrome/146` UA 取 OSS 直链，流式落盘、可取消、同名自动加 ` (1)`；
   这一步顺带避开了旧 kuake CLI 长期存在的 `403 auth expired`（它的请求构造问题，不是 cookie 缺项）。
 - 删除 / 移动 / 复制 / 分享是异步任务：拿到 `task_id` 后轮询到 `status==2` 才返回成功，
@@ -753,7 +759,7 @@ cd ~/code/kuake-studio/tools
 1. `check`：`cargo fmt --check` + `clippy -D warnings` + `cargo test`（含 `--no-default-features --lib`）
    + **C ABI 端到端自检**（真链接 `libkuake_studio.a` 跑 `tools/abi-selftest.c`，15 个断言，Ubuntu）。
 2. `package`：六条并行。桌面三条先 `bun install --frozen-lockfile` → `tsc --noEmit` →
-   `vite build` → `cargo build --release`，再自检 `--schema`（25 条）与 `/api/boot`：
+   `vite build` → `cargo build --release`，再自检 `--schema`（26 条）与 `/api/boot`：
    - **windows-x64**：便携 `.zip` + WiX v3 的 `.msi`（exe 图标/版本信息由 `build.rs` + `embed-resource` 编进去）。
    - **linux-x64**：`tar.gz`（含 `start.sh`、`.desktop`、png 图标）。
    - **macos-universal**：分别编 arm64 / x86_64 再 `lipo` 合成，出 `tar.gz` + 带 icns 的 `.app`。
@@ -912,8 +918,8 @@ arm64 / x86_64 两套 so，原样塞回构建目录再打可调试包（`KUAKE_S
 | ABI 生效 | `dumpsys package` → `primaryCpuAbi=arm64-v8a`；`/proc/<pid>/maps` 加载 `.../lib/arm64/libkuake_studio_jni.so` |
 | 冷启动 | `adb install -r -t` → Success，`monkey` 拉起后 `/proc/net/tcp` 里 127.0.0.1:8787 LISTEN |
 | HTTP/SSE | `adb forward tcp:8796 tcp:8787` → `/api/boot` `version=0.5.6`、`backend=native`；`version` / `user`(lilyco42) / `list`(25 项) / `search`(18 项) / `share-list`(50) / `recycle-list`(1) 全 `success` |
-| 批量命令 | `/api/schema` 25 条含 `batch-delete` / `batch-move` / `batch-copy`；三条喂不存在的路径都在发写请求前中止「找不到路径」 |
-| WebView UI | CDP `Runtime.evaluate`：页头「25 个命令」、26 个 checkbox（25 行 + 全选）、表头 `["","名称","大小","修改时间",""]`、点全选出现「已选 25 项」、按钮「批量移动 / 批量复制 / 批量删除 / 清空选择」、清空后 0 个 checked |
+| 批量命令 | `/api/schema` 26 条含 `batch-delete` / `batch-move` / `batch-copy`；三条喂不存在的路径都在发写请求前中止「找不到路径」 |
+| WebView UI | CDP `Runtime.evaluate`：页头「26 个命令」、27 个 checkbox（26 行 + 全选）、表头 `["","名称","大小","修改时间",""]`、点全选出现「已选 26 项」、按钮「批量移动 / 批量复制 / 批量删除 / 清空选择」、清空后 0 个 checked |
 | 渲染 | 截图 1080×2376，暗色像素 96.82%、亮色 0.83%，确认暗色 shadcn 控制台真渲染 |
 | 清场 | `am force-stop` + `uninstall` → `pm list` GONE（含 cookie 的 `.env` 一并删掉）、`forward --remove-all`、本地 `.so` 还原到备份 sha256 |
 
@@ -965,7 +971,7 @@ src/lib.rs        核心库：build_registry() / call() / set_cookie()（六平�
 src/ffi.rs        C ABI：version/boot/schemas/set_cookie/call/free + commercial 4 个（catch_unwind 兜底）
 include/kuake_studio.h   C 头文件：宿主 App 接入的 10 个函数与约定
 src/commercial.rs 商业化核心：赞助图 / 授权 ed25519 验签 / 云端白名单合并（六平台共用）
-src/apps.rs       25 个 #[derive(App)] 命令（lilyco 派生宏）
+src/apps.rs       26 个 #[derive(App)] 命令（lilyco 派生宏）
 src/crypt.rs      .kcrypt 容器：AES-256-GCM 分块 + PBKDF2-SHA256 派生密钥
 src/quark.rs      自研夸克 API：reqwest 直连官方接口，复刻 CLI 信封（默认后端）
 src/login.rs      夸克扫码登录：cookie jar / QR SVG / service_ticket 换 cookie / 校验昵称 / 备份写 .env

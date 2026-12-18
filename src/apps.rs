@@ -441,6 +441,65 @@ fn run_upload(app: &Upload, ctx: &Context) -> Result<serde_json::Value, AppError
     finish(ctx, t, v)
 }
 
+/// 从 HTTP(S) URL 流式上传到网盘（不写本机临时文件）
+#[derive(Debug, App)]
+#[app(
+    name = "upload-url",
+    about = "从 HTTP(S) 地址流式上传到网盘（不落盘；非秒传时读取源地址两次）",
+    run = "run_upload_url",
+    safety = "t1"
+)]
+pub struct UploadUrl {
+    #[arg(about = "源文件 HTTP(S) URL（支持重定向）；不要把含签名/令牌的链接贴进公开日志")]
+    pub url: String,
+    #[arg(about = "网盘目标完整路径，如 /dir/name.ext（不能只是目录）")]
+    pub dest: String,
+    #[arg(about = "可选：源站 Cookie 请求头（仅本次进程内存使用，不落盘、不写日志）")]
+    pub cookie: Option<String>,
+    #[arg(about = "可选：源站 Referer 请求头")]
+    pub referer: Option<String>,
+}
+
+fn run_upload_url(app: &UploadUrl, ctx: &Context) -> Result<serde_json::Value, AppError> {
+    let t = start();
+    let url = app.url.trim();
+    if url.is_empty() {
+        return Err(AppError::InvalidInput("URL 不能为空".into()));
+    }
+    let dest = app.dest.trim();
+    if dest.is_empty() || dest.ends_with('/') {
+        return Err(AppError::InvalidInput(
+            "目标必须是完整文件路径（含文件名），不能是目录".into(),
+        ));
+    }
+    let cookie = app.cookie.as_deref().unwrap_or("").trim().to_string();
+    let referer = app.referer.as_deref().unwrap_or("").trim().to_string();
+    ctx.log(LogLevel::Info, format!("URL 直传 → {dest}"));
+    let mut v = kuake::run(
+        ctx,
+        &[
+            "upload-url".to_string(),
+            url.to_string(),
+            dest.to_string(),
+            cookie,
+            referer,
+        ],
+    )?;
+    if v.get("code").and_then(|c| c.as_str()) == Some("SKIPPED") {
+        let msg = v
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("目标已存在，跳过上传");
+        return Err(AppError::InvalidInput(format!(
+            "{msg}。目标必须写成完整文件路径（含文件名），且不能已存在；如果是同名目录，请改个名字或先删除。"
+        )));
+    }
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("no_disk".into(), serde_json::Value::Bool(true));
+    }
+    finish(ctx, t, v)
+}
+
 /// 网盘目标路径 → 容器内记录的原文件名（去掉 .kcrypt 后缀，取最后一段）
 fn upload_inner_name(dest: &str) -> String {
     let name = dest.rsplit('/').find(|s| !s.is_empty()).unwrap_or("upload");
@@ -1111,6 +1170,7 @@ pub fn commands() -> Vec<lilyco::__core::registry::RegisteredCommand> {
         RegisteredCommand::from_app::<RecycleList>(),
         RegisteredCommand::from_app::<CreateFolder>(),
         RegisteredCommand::from_app::<Upload>(),
+        RegisteredCommand::from_app::<UploadUrl>(),
         RegisteredCommand::from_app::<Move>(),
         RegisteredCommand::from_app::<Copy>(),
         RegisteredCommand::from_app::<Rename>(),
@@ -1255,6 +1315,20 @@ mod tests {
     }
 
     #[test]
+    fn upload_url_schema_exposes_url_dest_and_optional_headers() {
+        let s = <UploadUrl as App>::schema();
+        assert_eq!(s.name, "upload-url");
+        let names: Vec<&str> = s.args.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["url", "dest", "cookie", "referer"]);
+        assert!(s.args[0].required && s.args[1].required);
+        assert!(!s.args[2].required && !s.args[3].required);
+        assert!(!matches!(
+            s.safety,
+            lilyco::__core::safety::SafetyTier::ReadOnly
+        ));
+    }
+
+    #[test]
     fn registry_registers_every_command() {
         let mut reg =
             Registry::new().with_policy(std::sync::Arc::new(lilyco::__core::safety::Interactive));
@@ -1264,6 +1338,7 @@ mod tests {
         assert!(reg.contains("list"));
         assert!(reg.contains("share-delete"));
         assert!(reg.contains("search"));
+        assert!(reg.contains("upload-url"));
         assert_eq!(reg.visible().count(), commands().len());
     }
 }

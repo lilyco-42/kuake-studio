@@ -42,6 +42,7 @@ import { InfoDialog } from "@/components/info-dialog";
 import { ShareResultDialog } from "@/components/share-result-dialog";
 import { SearchView } from "@/components/views/search-view";
 import { UploadDialog } from "@/components/upload-dialog";
+import { UploadUrlDialog } from "@/components/upload-url-dialog";
 import { DropUpload } from "@/components/drop-upload";
 import { DecryptDialog } from "@/components/decrypt-dialog";
 import { fileIcon } from "@/components/file-icon";
@@ -84,6 +85,7 @@ type DialogState =
   | { kind: "info"; target: KuakeFile }
   | { kind: "download"; target: KuakeFile }
   | { kind: "upload" }
+  | { kind: "upload-url" }
   | { kind: "decrypt"; target: KuakeFile }
   | { kind: "batch-move" }
   | { kind: "batch-copy" };
@@ -314,6 +316,16 @@ export function FilesView({
           >
             <FolderPlus className="size-4" />
             {t("files.newFolder")}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            onClick={() => setDialog({ kind: "upload-url" })}
+            disabled={!booted}
+          >
+            <Link2 className="size-4" />
+            URL 上传
           </Button>
           <Button size="sm" className="gap-1.5" onClick={() => setDialog({ kind: "upload" })} disabled={!booted}>
             <UploadIcon className="size-4" />
@@ -684,6 +696,14 @@ export function FilesView({
         onOpenChange={(o) => !o && close()}
         dirPath={dir.path}
         args={argsOf("upload")}
+        onDone={() => void load(dir.path)}
+      />
+
+      <UploadUrlDialog
+        open={dialog.kind === "upload-url"}
+        onOpenChange={(o) => !o && close()}
+        dirPath={dir.path}
+        args={argsOf("upload-url")}
         onDone={() => void load(dir.path)}
       />
 

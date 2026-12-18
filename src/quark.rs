@@ -1083,6 +1083,7 @@ pub fn dispatch(ctx: &Context, argv: &[String]) -> Result<Value, AppError> {
         "share-list" => cmd_share_list(&api, argv),
         "create" => cmd_create(&api, argv),
         "upload" => cmd_upload(ctx, &api, argv),
+        "upload-url" => cmd_upload_url(ctx, &api, argv),
         "move" => cmd_move_copy(&api, argv, "move"),
         "copy" => cmd_move_copy(&api, argv, "copy"),
         "rename" => cmd_rename(&api, argv),
@@ -1855,17 +1856,12 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
-/// 上传：先流式算整个文件的 md5/sha1 问秒传，未命中再按 4 MiB 分片 PUT + commit。
-fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppError> {
-    let src = need(argv, 1, "file")?;
-    let dest = need(argv, 2, "dest")?;
-    let file = Path::new(src);
-    if !file.is_file() {
-        return Err(AppError::InvalidInput(format!(
-            "本机文件不存在或不是文件：{src}"
-        )));
-    }
-    let size = std::fs::metadata(file)?.len();
+/// 校验上传目标路径：确保父目录存在、目标不是目录、同名文件按“跳过”处理。
+/// 返回 (规范化路径, 文件名, 父目录 fid, 已存在时的 SKIPPED 信封)。
+fn prepare_upload_dest(
+    api: &Api,
+    dest: &str,
+) -> Result<(String, String, String, Option<Value>), AppError> {
     let dpath = normalize_path(dest);
     if dpath.ends_with('/') || is_root(&dpath) {
         return Err(AppError::InvalidArg(
@@ -1884,37 +1880,77 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
         .iter()
         .any(|e| e.name == file_name)
     {
-        return Ok(json!({
-            "success": true,
-            "code": "SKIPPED",
-            "message": format!("文件已存在，跳过上传: {dpath}"),
-            "data": {},
-        }));
+        return Ok((
+            dpath.clone(),
+            file_name,
+            pdir_fid,
+            Some(json!({
+                "success": true,
+                "code": "SKIPPED",
+                "message": format!("文件已存在，跳过上传: {dpath}"),
+                "data": {},
+            })),
+        ));
     }
+    Ok((dpath, file_name, pdir_fid, None))
+}
 
-    // 第一遍：流式算摘要（不把整个文件读进内存）。
-    let mut f = std::fs::File::open(file)?;
+/// 流式读取一遍并计算 MD5 / SHA1（不把整个内容读进内存）。
+fn hash_reader(reader: &mut dyn Read, ctx: &Context) -> Result<(u64, String, String), AppError> {
     let mut md5 = Md5::new();
     let mut sha = Sha1::new();
     let mut buf = vec![0u8; 1024 * 1024];
-    let mut read_total = 0u64;
+    let mut total = 0u64;
     loop {
         if ctx.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        let n = f.read(&mut buf)?;
+        let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
         md5.update(&buf[..n]);
         sha.update(&buf[..n]);
-        read_total += n as u64;
+        total += n as u64;
     }
-    let md5_hex = hex(&md5.finalize());
-    let sha1_hex = hex(&sha.finalize());
-    let stamp = now_ms();
-    let mime = mime_of(&file_name);
+    Ok((total, hex(&md5.finalize()), hex(&sha.finalize())))
+}
 
+/// 尽力填满一个分片缓冲区（网络流一次 read 经常只返回部分字节）。
+fn read_chunk(reader: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+/// 已算出源文件大小与 MD5/SHA1 后，执行夸克上传：
+/// `pre → hash（秒传）→ 未命中时再按分片 PUT → CompleteMultipartUpload → finish`。
+///
+/// `open_second` 只在未命中秒传时调用，必须返回一个可顺序读出与第一遍完全相同内容的流。
+/// `verify_second` 为真时会在分片上传过程中再算一次 MD5/SHA1，并在 commit 前核对，
+/// 防止 URL 两次读取之间内容变化。全程不写本机磁盘。
+#[allow(clippy::too_many_arguments)]
+fn upload_after_hash(
+    ctx: &Context,
+    api: &Api,
+    dpath: &str,
+    file_name: &str,
+    pdir_fid: &str,
+    size: u64,
+    md5_hex: &str,
+    sha1_hex: &str,
+    mime: &str,
+    mut open_second: impl FnMut() -> Result<Box<dyn Read>, AppError>,
+    verify_second: bool,
+) -> Result<Value, AppError> {
+    let stamp = now_ms();
     let pre_v = api.post(
         "/1/clouddrive/file/upload/pre",
         &[],
@@ -1965,18 +2001,28 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
     let mut etags: Vec<(usize, String)> = Vec::new();
     let mut state = Sha1State::new();
     if !instant {
-        let mut f2 = std::fs::File::open(file)?;
+        let mut reader = open_second()?;
+        let mut verify_md5 = verify_second.then(Md5::new);
+        let mut verify_sha = verify_second.then(Sha1::new);
+        let mut verify_total = 0u64;
         let mut part = 1usize;
         let mut chunk = vec![0u8; part_size];
         loop {
             if ctx.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
-            let n = f2.read(&mut chunk)?;
+            let n = read_chunk(reader.as_mut(), &mut chunk)?;
             if n == 0 {
                 break;
             }
             let data = chunk[..n].to_vec();
+            if let Some(h) = verify_md5.as_mut() {
+                h.update(&data);
+            }
+            if let Some(h) = verify_sha.as_mut() {
+                h.update(&data);
+            }
+            verify_total = verify_total.saturating_add(n as u64);
             // 第 N 片的 HashCtx 是「前 N-1 片都喂完」的 SHA1 中间态。
             let ctx_b64 = if part >= 2 {
                 let hc = serde_json::to_vec(&state.hash_ctx())?;
@@ -2005,7 +2051,7 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
             let put_url = format!("{oss_root}?partNumber={part}&uploadId={upload_id}");
             let mut hdrs: Vec<(&str, String)> = vec![
                 ("Authorization", auth_key),
-                ("Content-Type", mime.clone()),
+                ("Content-Type", mime.to_string()),
                 ("Date", date.clone()),
                 ("x-oss-date", date.clone()),
                 ("x-oss-user-agent", UA_OSS.to_string()),
@@ -2036,7 +2082,7 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
                 } else {
                     return Err(err(format!(
                         "第 {part} 片上传失败（HTTP {st}）：{}",
-                        &body[..body.len().min(300)]
+                        clip_utf8(&body, 300)
                     )));
                 }
             }
@@ -2057,6 +2103,15 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
             part += 1;
             if n < part_size {
                 break;
+            }
+        }
+        if verify_second {
+            let m = hex(&verify_md5.take().unwrap().finalize());
+            let s = hex(&verify_sha.take().unwrap().finalize());
+            if verify_total != size || m != md5_hex || s != sha1_hex {
+                return Err(err(
+                    "源地址内容在两次读取之间发生变化（大小或校验值不一致），已中止上传",
+                ));
             }
         }
         if etags.is_empty() {
@@ -2102,7 +2157,7 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
             let _ = resp2.read_to_string(&mut body);
             return Err(err(format!(
                 "合并分片失败（HTTP {st2}）：{}",
-                &body[..body.len().min(400)]
+                clip_utf8(&body, 400)
             )));
         }
     }
@@ -2114,7 +2169,7 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
     )?;
     let mut data = data_of(&finish_v)?.as_object().cloned().unwrap_or_default();
     data.entry("size".to_string())
-        .or_insert_with(|| json!(read_total));
+        .or_insert_with(|| json!(size));
     data.entry("md5".to_string())
         .or_insert_with(|| json!(md5_hex));
     data.entry("sha1".to_string())
@@ -2135,6 +2190,158 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
         format!("{msg}：{dpath}（{}）", human_bytes(size)),
     );
     Ok(ok(msg, Value::Object(data)))
+}
+
+/// 上传本机文件。
+fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppError> {
+    let src = need(argv, 1, "file")?;
+    let dest = need(argv, 2, "dest")?;
+    let file = Path::new(src);
+    if !file.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "本机文件不存在或不是文件：{src}"
+        )));
+    }
+    let (dpath, file_name, pdir_fid, skipped) = prepare_upload_dest(api, dest)?;
+    if let Some(v) = skipped {
+        return Ok(v);
+    }
+    // 第一遍：流式算摘要（不把整个文件读进内存）。
+    let mut f = std::fs::File::open(file)?;
+    let (size, md5_hex, sha1_hex) = hash_reader(&mut f, ctx)?;
+    drop(f);
+    let mime = mime_of(&file_name);
+    let path = file.to_path_buf();
+    upload_after_hash(
+        ctx,
+        api,
+        &dpath,
+        &file_name,
+        &pdir_fid,
+        size,
+        &md5_hex,
+        &sha1_hex,
+        &mime,
+        move || Ok(Box::new(std::fs::File::open(&path)?) as Box<dyn Read>),
+        false,
+    )
+}
+
+/// 只允许 http/https；拒绝 file:// / data: 等本地协议。
+fn parse_source_url(raw: &str) -> Result<Url, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidArg("URL 不能为空".into()));
+    }
+    let u = Url::parse(trimmed).map_err(|e| AppError::InvalidArg(format!("URL 无效：{e}")))?;
+    match u.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(AppError::InvalidArg(format!(
+                "只支持 http/https URL，不支持 {other}://"
+            )))
+        }
+    }
+    if u.host_str().unwrap_or("").is_empty() {
+        return Err(AppError::InvalidArg("URL 缺少主机名".into()));
+    }
+    Ok(u)
+}
+
+fn optional_header(
+    raw: &str,
+    label: &str,
+) -> Result<Option<reqwest::header::HeaderValue>, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    reqwest::header::HeaderValue::from_str(trimmed)
+        .map(Some)
+        .map_err(|_| AppError::InvalidInput(format!("{label} 含有无效字符")))
+}
+
+/// 日志里只保留协议、主机与路径，避免把 URL 查询串里的临时签名/令牌写进日志。
+fn redact_url(u: &Url) -> String {
+    format!(
+        "{}://{}{}",
+        u.scheme(),
+        u.host_str().unwrap_or(""),
+        u.path()
+    )
+}
+
+/// 无落盘 URL 直传：HTTP 流边读边算校验，未命中秒传时重新打开同一 URL 流式分片上传。
+/// 全程不写本机临时文件；源站需要登录态时可额外传 Cookie / Referer 请求头。
+fn cmd_upload_url(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppError> {
+    let url_raw = need(argv, 1, "url")?;
+    let dest = need(argv, 2, "dest")?;
+    let url = parse_source_url(url_raw)?;
+    let cookie = optional_header(opt(argv, 3), "Cookie 请求头")?;
+    let referer = optional_header(opt(argv, 4), "Referer 请求头")?;
+    let (dpath, file_name, pdir_fid, skipped) = prepare_upload_dest(api, dest)?;
+    if let Some(v) = skipped {
+        return Ok(v);
+    }
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(6 * 3600))
+        .user_agent(UA_DL)
+        .build()
+        .map_err(|e| err(format!("构建源地址 HTTP 客户端失败：{e}")))?;
+    let open_source = || -> Result<Response, AppError> {
+        let mut req = client
+            .get(url.clone())
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity");
+        if let Some(h) = &cookie {
+            req = req.header(reqwest::header::COOKIE, h.clone());
+        }
+        if let Some(h) = &referer {
+            req = req.header(reqwest::header::REFERER, h.clone());
+        }
+        let resp = req
+            .send()
+            .map_err(|e| err(format!("请求源地址失败：{e}")))?;
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let mut body = String::new();
+            let _ = resp.take(400).read_to_string(&mut body);
+            return Err(err(format!(
+                "源地址返回 HTTP {st}：{}",
+                clip_utf8(body.trim(), 300)
+            )));
+        }
+        Ok(resp)
+    };
+    ctx.log(
+        LogLevel::Info,
+        format!(
+            "无落盘上传：流式读取 {} → {dpath}（不写入本机磁盘）",
+            redact_url(&url)
+        ),
+    );
+    let mut first = open_source()?;
+    let (size, md5_hex, sha1_hex) = hash_reader(&mut first, ctx)?;
+    drop(first);
+    let mime = mime_of(&file_name);
+    upload_after_hash(
+        ctx,
+        api,
+        &dpath,
+        &file_name,
+        &pdir_fid,
+        size,
+        &md5_hex,
+        &sha1_hex,
+        &mime,
+        || {
+            let resp = open_source()?;
+            Ok(Box::new(resp) as Box<dyn Read>)
+        },
+        true,
+    )
 }
 
 fn cmd_share(api: &Api, argv: &[String]) -> Result<Value, AppError> {
@@ -2755,5 +2962,88 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 2, "共两次落盘请求");
         server.join().unwrap();
         drop(_rx);
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        step: usize,
+    }
+
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.data.len() || buf.is_empty() {
+                return Ok(0);
+            }
+            let n = self.step.min(buf.len()).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn hash_reader_streams_short_reads_without_buffering_all() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let ctx = Context::from_sender(tx);
+        let mut r = ChunkedReader {
+            data: b"abc",
+            pos: 0,
+            step: 1,
+        };
+        let (size, md5_hex, sha1_hex) = hash_reader(&mut r, &ctx).unwrap();
+        assert_eq!(size, 3);
+        assert_eq!(md5_hex, "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(sha1_hex, "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+
+    #[test]
+    fn read_chunk_fills_part_buffer_across_short_reads() {
+        let data = b"hello world";
+        let mut r = ChunkedReader {
+            data,
+            pos: 0,
+            step: 2,
+        };
+        let mut out = [0u8; 5];
+        assert_eq!(read_chunk(&mut r, &mut out).unwrap(), 5);
+        assert_eq!(&out, b"hello");
+        assert_eq!(read_chunk(&mut r, &mut out).unwrap(), 5);
+        assert_eq!(&out, b" worl");
+        let mut tail = [0u8; 5];
+        assert_eq!(read_chunk(&mut r, &mut tail).unwrap(), 1);
+        assert_eq!(&tail[..1], b"d");
+        assert_eq!(read_chunk(&mut r, &mut out).unwrap(), 0);
+    }
+
+    #[test]
+    fn source_url_validation_blocks_local_schemes() {
+        assert!(parse_source_url("https://example.com/a.zip?token=x").is_ok());
+        assert!(parse_source_url("http://127.0.0.1:8080/x").is_ok());
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "ftp://example.com/a",
+            "data:text/plain,hi",
+            "https://",
+        ] {
+            assert!(parse_source_url(bad).is_err(), "{bad} 不应被接受");
+        }
+    }
+
+    #[test]
+    fn redact_url_drops_credentials_and_query() {
+        let u =
+            parse_source_url("https://user:pass@example.com/dir/a.zip?sign=secret#frag").unwrap();
+        assert_eq!(redact_url(&u), "https://example.com/dir/a.zip");
+    }
+
+    #[test]
+    fn optional_source_headers_trim_and_reject_crlf() {
+        assert!(optional_header("", "Cookie").unwrap().is_none());
+        assert!(optional_header("  ", "Cookie").unwrap().is_none());
+        let v = optional_header(" a=b; c=d ", "Cookie").unwrap().unwrap();
+        assert_eq!(v.to_str().unwrap(), "a=b; c=d");
+        assert!(optional_header("a=b\r\nX-Evil: 1", "Cookie").is_err());
     }
 }
