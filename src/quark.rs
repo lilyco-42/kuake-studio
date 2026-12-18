@@ -11,7 +11,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use lilyco::__core::{AppError, Context, LogLevel};
@@ -1905,7 +1906,11 @@ fn hash_reader(reader: &mut dyn Read, ctx: &Context) -> Result<(u64, String, Str
         if ctx.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        let n = reader.read(&mut buf)?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(_) if ctx.is_cancelled() => return Err(AppError::Cancelled),
+            Err(e) => return Err(AppError::Io(e)),
+        };
         if n == 0 {
             break;
         }
@@ -1927,6 +1932,7 @@ fn read_chunk(reader: &mut dyn Read, buf: &mut [u8], ctx: &Context) -> Result<us
         match reader.read(&mut buf[filled..]) {
             Ok(0) => break,
             Ok(n) => filled += n,
+            Err(_) if ctx.is_cancelled() => return Err(AppError::Cancelled),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(AppError::Io(e)),
         }
@@ -1941,7 +1947,7 @@ fn read_chunk(reader: &mut dyn Read, buf: &mut [u8], ctx: &Context) -> Result<us
 /// `verify_second` 为真时会在分片上传过程中再算一次 MD5/SHA1，并在 commit 前核对，
 /// 防止 URL 两次读取之间内容变化。全程不写本机磁盘。
 #[allow(clippy::too_many_arguments)]
-fn upload_after_hash(
+fn upload_after_hash<R: Read>(
     ctx: &Context,
     api: &Api,
     dpath: &str,
@@ -1951,7 +1957,7 @@ fn upload_after_hash(
     md5_hex: &str,
     sha1_hex: &str,
     mime: &str,
-    mut open_second: impl FnMut() -> Result<Box<dyn Read>, AppError>,
+    mut open_second: impl FnMut() -> Result<R, AppError>,
     verify_second: bool,
 ) -> Result<Value, AppError> {
     let stamp = now_ms();
@@ -2015,7 +2021,7 @@ fn upload_after_hash(
             if ctx.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
-            let n = read_chunk(reader.as_mut(), &mut chunk, ctx)?;
+            let n = read_chunk(&mut reader, &mut chunk, ctx)?;
             if n == 0 {
                 break;
             }
@@ -2226,9 +2232,145 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
         &md5_hex,
         &sha1_hex,
         &mime,
-        move || Ok(Box::new(std::fs::File::open(&path)?) as Box<dyn Read>),
+        move || Ok::<_, AppError>(std::fs::File::open(&path)?),
         false,
     )
+}
+
+const SOURCE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const SOURCE_CHUNK: usize = 64 * 1024;
+const SOURCE_QUEUE: usize = 8;
+
+/// 把阻塞的 HTTP 响应读取放到工作线程，经有界 channel 交给主线程。
+/// 这样慢速/卡住的源站不会让取消按钮失效；空闲超过 30 秒则报读取超时。
+/// channel 有界（8 块 × 64 KiB），不会把整个文件缓冲进内存。
+struct SourceReader<'a> {
+    rx: Receiver<Result<Vec<u8>, String>>,
+    ctx: &'a Context,
+    buf: Vec<u8>,
+    pos: usize,
+    eof: bool,
+    last_data: Instant,
+    idle_timeout: Duration,
+}
+
+impl Read for SourceReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.pos < self.buf.len() {
+                let n = (self.buf.len() - self.pos).min(out.len());
+                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+                self.pos += n;
+                return Ok(n);
+            }
+            if self.eof {
+                return Ok(0);
+            }
+            if self.ctx.is_cancelled() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "已取消",
+                ));
+            }
+            match self.rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Ok(chunk)) => {
+                    if chunk.is_empty() {
+                        self.eof = true;
+                        return Ok(0);
+                    }
+                    self.last_data = Instant::now();
+                    self.buf = chunk;
+                    self.pos = 0;
+                }
+                Ok(Err(message)) => {
+                    return Err(std::io::Error::other(message));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.last_data.elapsed() >= self.idle_timeout {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("源地址超过 {} 秒没有返回数据", self.idle_timeout.as_secs()),
+                        ));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "源地址连接意外中断",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn spawn_source_reader<'a>(
+    ctx: &'a Context,
+    client: Client,
+    url: Url,
+    cookie: Option<reqwest::header::HeaderValue>,
+    referer: Option<reqwest::header::HeaderValue>,
+) -> SourceReader<'a> {
+    let (tx, rx) = sync_channel::<Result<Vec<u8>, String>>(SOURCE_QUEUE);
+    std::thread::spawn(move || {
+        let mut req = client
+            .get(url)
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity");
+        if let Some(h) = &cookie {
+            req = req.header(reqwest::header::COOKIE, h.clone());
+        }
+        if let Some(h) = &referer {
+            req = req.header(reqwest::header::REFERER, h.clone());
+        }
+        let mut resp = match req.send() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(Err(format!("请求源地址失败：{e}")));
+                return;
+            }
+        };
+        if !resp.status().is_success() {
+            let st = resp.status();
+            let mut body = String::new();
+            let _ = resp.take(400).read_to_string(&mut body);
+            let _ = tx.send(Err(format!(
+                "源地址返回 HTTP {st}：{}",
+                clip_utf8(body.trim(), 300)
+            )));
+            return;
+        }
+        let mut buf = vec![0u8; SOURCE_CHUNK];
+        loop {
+            match resp.read(&mut buf) {
+                Ok(0) => {
+                    let _ = tx.send(Ok(Vec::new()));
+                    break;
+                }
+                Ok(n) => {
+                    if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(format!("读取源地址失败：{e}")));
+                    break;
+                }
+            }
+        }
+    });
+    SourceReader {
+        rx,
+        ctx,
+        buf: Vec::new(),
+        pos: 0,
+        eof: false,
+        last_data: Instant::now(),
+        idle_timeout: SOURCE_IDLE_TIMEOUT,
+    }
 }
 
 /// 只允许 http/https；拒绝 file:// / data: 等本地协议。
@@ -2294,31 +2436,6 @@ fn cmd_upload_url(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, Ap
         .user_agent(UA_DL)
         .build()
         .map_err(|e| err(format!("构建源地址 HTTP 客户端失败：{e}")))?;
-    let open_source = || -> Result<Response, AppError> {
-        let mut req = client
-            .get(url.clone())
-            .header("Accept", "*/*")
-            .header("Accept-Encoding", "identity");
-        if let Some(h) = &cookie {
-            req = req.header(reqwest::header::COOKIE, h.clone());
-        }
-        if let Some(h) = &referer {
-            req = req.header(reqwest::header::REFERER, h.clone());
-        }
-        let resp = req
-            .send()
-            .map_err(|e| err(format!("请求源地址失败：{e}")))?;
-        if !resp.status().is_success() {
-            let st = resp.status();
-            let mut body = String::new();
-            let _ = resp.take(400).read_to_string(&mut body);
-            return Err(err(format!(
-                "源地址返回 HTTP {st}：{}",
-                clip_utf8(body.trim(), 300)
-            )));
-        }
-        Ok(resp)
-    };
     ctx.log(
         LogLevel::Info,
         format!(
@@ -2326,7 +2443,13 @@ fn cmd_upload_url(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, Ap
             redact_url(&url)
         ),
     );
-    let mut first = open_source()?;
+    let mut first = spawn_source_reader(
+        ctx,
+        client.clone(),
+        url.clone(),
+        cookie.clone(),
+        referer.clone(),
+    );
     let (size, md5_hex, sha1_hex) = hash_reader(&mut first, ctx)?;
     drop(first);
     let mime = mime_of(&file_name);
@@ -2341,8 +2464,13 @@ fn cmd_upload_url(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, Ap
         &sha1_hex,
         &mime,
         || {
-            let resp = open_source()?;
-            Ok(Box::new(resp) as Box<dyn Read>)
+            Ok(spawn_source_reader(
+                ctx,
+                client.clone(),
+                url.clone(),
+                cookie.clone(),
+                referer.clone(),
+            ))
         },
         true,
     )
@@ -3043,6 +3171,50 @@ mod tests {
             Err(AppError::Cancelled)
         ));
         assert_eq!(r.pos, 0, "取消后不应继续读取底层流");
+    }
+
+    #[test]
+    fn source_reader_cancels_and_times_out_without_blocking() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let ctx = Context::new(
+            tx,
+            Arc::new(AtomicBool::new(true)),
+            lilyco::__core::OutputFormat::Human,
+        );
+        let (_chunk_tx, chunk_rx) = sync_channel::<Result<Vec<u8>, String>>(1);
+        let mut reader = SourceReader {
+            rx: chunk_rx,
+            ctx: &ctx,
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+            last_data: Instant::now(),
+            idle_timeout: Duration::from_secs(30),
+        };
+        let mut out = [0u8; 8];
+        let err = reader.read(&mut out).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+
+        let (tx2, _rx2) = std::sync::mpsc::channel();
+        let ctx2 = Context::new(
+            tx2,
+            Arc::new(AtomicBool::new(false)),
+            lilyco::__core::OutputFormat::Human,
+        );
+        let (_keep_open, rx2) = sync_channel::<Result<Vec<u8>, String>>(1);
+        let mut reader2 = SourceReader {
+            rx: rx2,
+            ctx: &ctx2,
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+            last_data: Instant::now(),
+            idle_timeout: Duration::from_millis(50),
+        };
+        let err2 = reader2.read(&mut out).unwrap_err();
+        assert_eq!(err2.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]
