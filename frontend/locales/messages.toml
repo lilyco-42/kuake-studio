@@ -533,6 +533,111 @@ zh = "上传"
 en = "Upload"
 
 [[message]]
+key = "files.uploadUrl"
+zh = "URL 上传"
+en = "URL upload"
+
+[[message]]
+key = "uploadUrl.title"
+zh = "URL 直传（不落盘）"
+en = "URL upload (no local disk)"
+
+[[message]]
+key = "uploadUrl.targetDir"
+zh = "目标目录：{path}"
+en = "Target folder: {path}"
+
+[[message]]
+key = "uploadUrl.sourceLabel"
+zh = "源文件 URL（http / https）"
+en = "Source URL (http / https)"
+
+[[message]]
+key = "uploadUrl.sourcePlaceholder"
+zh = "https://example.com/file.zip"
+en = "https://example.com/file.zip"
+
+[[message]]
+key = "uploadUrl.fileName"
+zh = "网盘上的文件名"
+en = "Name in cloud drive"
+
+[[message]]
+key = "uploadUrl.optionalHeaders"
+zh = "需要登录态的源站？可选 Cookie / Referer"
+en = "Source needs login? Optional Cookie / Referer"
+
+[[message]]
+key = "uploadUrl.cookiePlaceholder"
+zh = "Cookie 请求头（可选，仅本次内存使用）"
+en = "Cookie header (optional, kept in memory only)"
+
+[[message]]
+key = "uploadUrl.refererPlaceholder"
+zh = "Referer 请求头（可选）"
+en = "Referer header (optional)"
+
+[[message]]
+key = "uploadUrl.cookieNote"
+zh = "Cookie 只用于向源站拉取文件，不会上传到网盘、不会写入本机磁盘或日志。"
+en = "The cookie is only used to fetch the source file; it is never uploaded, written to disk, or logged."
+
+[[message]]
+key = "uploadUrl.noDiskNote"
+zh = "本地后端直接流式读取源地址并分片上传到夸克，不写本机临时文件。未命中秒传时会读取源地址两次并校验内容一致。"
+en = "The local backend streams the source URL directly into multipart upload to Quark without local temp files. If instant upload misses, it reads the source twice and verifies the content matches."
+
+[[message]]
+key = "uploadUrl.uploading"
+zh = "正在读取源地址并上传到网盘（不落盘）…"
+en = "Reading source and uploading to cloud drive (no local disk)…"
+
+[[message]]
+key = "uploadUrl.cancel"
+zh = "取消"
+en = "Cancel"
+
+[[message]]
+key = "uploadUrl.start"
+zh = "开始 URL 上传"
+en = "Start URL upload"
+
+[[message]]
+key = "uploadUrl.working"
+zh = "进行中…"
+en = "Working…"
+
+[[message]]
+key = "uploadUrl.needUrl"
+zh = "请填写源文件 URL"
+en = "Enter a source URL"
+
+[[message]]
+key = "uploadUrl.needName"
+zh = "请填写网盘上的文件名"
+en = "Enter a file name for the cloud drive"
+
+[[message]]
+key = "uploadUrl.badName"
+zh = "文件名不能包含路径分隔符"
+en = "File name cannot contain path separators"
+
+[[message]]
+key = "uploadUrl.done"
+zh = "上传完成"
+en = "Upload complete"
+
+[[message]]
+key = "uploadUrl.doneDescription"
+zh = "{path} · 未写入本机磁盘"
+en = "{path} · no local disk write"
+
+[[message]]
+key = "uploadUrl.runLabel"
+zh = "URL 上传 {name}"
+en = "URL upload {name}"
+
+[[message]]
 key = "files.countDirs"
 zh = "{n} 个文件夹"
 en = "{n} folders"

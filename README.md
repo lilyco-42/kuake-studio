@@ -603,7 +603,8 @@ v0.5.5 新增 `recycle-list` / `recycle-restore` / `recycle-purge` 三条回收�
   （Web 文件页工具栏也有「URL 上传」入口）。本地后端直接流式读取源地址计算 MD5/SHA1 并走秒传检测；
   未命中秒传时重新 GET 同一 URL，按 4 MiB 分片直接 PUT 到 OSS，再在 commit 前校验第二遍摘要与第一遍一致，
   全程不写本机临时文件。可选 `cookie` / `referer` 只保存在进程内存中，不写日志、不入网盘；日志中的 URL
-  会去掉查询串与凭据。仅内置原生后端支持（`KUAKE_STUDIO_BACKEND=cli` 会明确报错）。
+  会去掉查询串与凭据；源站读取经有界 channel 交给工作线程，30 秒无新数据会自动超时，卡住的半开连接也能及时取消。
+  仅内置原生后端支持（`KUAKE_STUDIO_BACKEND=cli` 会明确报错）。
 - 下载用完整的浏览器 Cookie + `Chrome/146` UA 取 OSS 直链，流式落盘、可取消、同名自动加 ` (1)`；
   这一步顺带避开了旧 kuake CLI 长期存在的 `403 auth expired`（它的请求构造问题，不是 cookie 缺项）。
 - 删除 / 移动 / 复制 / 分享是异步任务：拿到 `task_id` 后轮询到 `status==2` 才返回成功，

@@ -325,7 +325,7 @@ export function FilesView({
             disabled={!booted}
           >
             <Link2 className="size-4" />
-            URL 上传
+            {t("files.uploadUrl")}
           </Button>
           <Button size="sm" className="gap-1.5" onClick={() => setDialog({ kind: "upload" })} disabled={!booted}>
             <UploadIcon className="size-4" />
