@@ -1917,14 +1917,18 @@ fn hash_reader(reader: &mut dyn Read, ctx: &Context) -> Result<(u64, String, Str
 }
 
 /// 尽力填满一个分片缓冲区（网络流一次 read 经常只返回部分字节）。
-fn read_chunk(reader: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+/// 每次底层 read 返回后检查取消，网络慢速发送时也能及时停下。
+fn read_chunk(reader: &mut dyn Read, buf: &mut [u8], ctx: &Context) -> Result<usize, AppError> {
     let mut filled = 0usize;
     while filled < buf.len() {
+        if ctx.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         match reader.read(&mut buf[filled..]) {
             Ok(0) => break,
             Ok(n) => filled += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(AppError::Io(e)),
         }
     }
     Ok(filled)
@@ -2011,7 +2015,7 @@ fn upload_after_hash(
             if ctx.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
-            let n = read_chunk(reader.as_mut(), &mut chunk)?;
+            let n = read_chunk(reader.as_mut(), &mut chunk, ctx)?;
             if n == 0 {
                 break;
             }
@@ -2999,6 +3003,8 @@ mod tests {
 
     #[test]
     fn read_chunk_fills_part_buffer_across_short_reads() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let ctx = Context::from_sender(tx);
         let data = b"hello world";
         let mut r = ChunkedReader {
             data,
@@ -3006,14 +3012,37 @@ mod tests {
             step: 2,
         };
         let mut out = [0u8; 5];
-        assert_eq!(read_chunk(&mut r, &mut out).unwrap(), 5);
+        assert_eq!(read_chunk(&mut r, &mut out, &ctx).unwrap(), 5);
         assert_eq!(&out, b"hello");
-        assert_eq!(read_chunk(&mut r, &mut out).unwrap(), 5);
+        assert_eq!(read_chunk(&mut r, &mut out, &ctx).unwrap(), 5);
         assert_eq!(&out, b" worl");
         let mut tail = [0u8; 5];
-        assert_eq!(read_chunk(&mut r, &mut tail).unwrap(), 1);
+        assert_eq!(read_chunk(&mut r, &mut tail, &ctx).unwrap(), 1);
         assert_eq!(&tail[..1], b"d");
-        assert_eq!(read_chunk(&mut r, &mut out).unwrap(), 0);
+        assert_eq!(read_chunk(&mut r, &mut out, &ctx).unwrap(), 0);
+    }
+
+    #[test]
+    fn read_chunk_stops_when_cancelled() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let ctx = Context::new(
+            tx,
+            Arc::new(AtomicBool::new(true)),
+            lilyco::__core::OutputFormat::Human,
+        );
+        let mut r = ChunkedReader {
+            data: b"hello world",
+            pos: 0,
+            step: 2,
+        };
+        let mut out = [0u8; 5];
+        assert!(matches!(
+            read_chunk(&mut r, &mut out, &ctx),
+            Err(AppError::Cancelled)
+        ));
+        assert_eq!(r.pos, 0, "取消后不应继续读取底层流");
     }
 
     #[test]
