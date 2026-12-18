@@ -1857,12 +1857,32 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
+/// 已校验的网盘上传目标（≤4 字段领域值对象）。
+struct UploadTarget {
+    dpath: String,
+    file_name: String,
+    pdir_fid: String,
+}
+
+/// 源内容大小与摘要。
+struct UploadDigest {
+    size: u64,
+    md5: String,
+    sha1: String,
+    mime: String,
+}
+
+/// 一次上传所需的稳定上下文（≤4 字段），避免核心上传函数参数膨胀。
+struct UploadJob<'a> {
+    ctx: &'a Context,
+    api: &'a Api,
+    target: UploadTarget,
+    digest: UploadDigest,
+}
+
 /// 校验上传目标路径：确保父目录存在、目标不是目录、同名文件按“跳过”处理。
-/// 返回 (规范化路径, 文件名, 父目录 fid, 已存在时的 SKIPPED 信封)。
-fn prepare_upload_dest(
-    api: &Api,
-    dest: &str,
-) -> Result<(String, String, String, Option<Value>), AppError> {
+/// 返回目标信息，或已存在时的 SKIPPED 信封。
+fn prepare_upload_dest(api: &Api, dest: &str) -> Result<(UploadTarget, Option<Value>), AppError> {
     let dpath = normalize_path(dest);
     if dpath.ends_with('/') || is_root(&dpath) {
         return Err(AppError::InvalidArg(
@@ -1882,9 +1902,11 @@ fn prepare_upload_dest(
         .any(|e| e.name == file_name)
     {
         return Ok((
-            dpath.clone(),
-            file_name,
-            pdir_fid,
+            UploadTarget {
+                dpath: dpath.clone(),
+                file_name,
+                pdir_fid,
+            },
             Some(json!({
                 "success": true,
                 "code": "SKIPPED",
@@ -1893,7 +1915,14 @@ fn prepare_upload_dest(
             })),
         ));
     }
-    Ok((dpath, file_name, pdir_fid, None))
+    Ok((
+        UploadTarget {
+            dpath,
+            file_name,
+            pdir_fid,
+        },
+        None,
+    ))
 }
 
 /// 流式读取一遍并计算 MD5 / SHA1（不把整个内容读进内存）。
@@ -1946,20 +1975,28 @@ fn read_chunk(reader: &mut dyn Read, buf: &mut [u8], ctx: &Context) -> Result<us
 /// `open_second` 只在未命中秒传时调用，必须返回一个可顺序读出与第一遍完全相同内容的流。
 /// `verify_second` 为真时会在分片上传过程中再算一次 MD5/SHA1，并在 commit 前核对，
 /// 防止 URL 两次读取之间内容变化。全程不写本机磁盘。
-#[allow(clippy::too_many_arguments)]
 fn upload_after_hash<R: Read>(
-    ctx: &Context,
-    api: &Api,
-    dpath: &str,
-    file_name: &str,
-    pdir_fid: &str,
-    size: u64,
-    md5_hex: &str,
-    sha1_hex: &str,
-    mime: &str,
+    job: UploadJob<'_>,
     mut open_second: impl FnMut() -> Result<R, AppError>,
     verify_second: bool,
 ) -> Result<Value, AppError> {
+    let UploadJob {
+        ctx,
+        api,
+        target,
+        digest,
+    } = job;
+    let UploadTarget {
+        dpath,
+        file_name,
+        pdir_fid,
+    } = target;
+    let UploadDigest {
+        size,
+        md5: md5_hex,
+        sha1: sha1_hex,
+        mime,
+    } = digest;
     let stamp = now_ms();
     let pre_v = api.post(
         "/1/clouddrive/file/upload/pre",
@@ -2012,8 +2049,8 @@ fn upload_after_hash<R: Read>(
     let mut state = Sha1State::new();
     if !instant {
         let mut reader = open_second()?;
-        let mut verify_md5 = verify_second.then(Md5::new);
-        let mut verify_sha = verify_second.then(Sha1::new);
+        let mut verify_md5 = Md5::new();
+        let mut verify_sha = Sha1::new();
         let mut verify_total = 0u64;
         let mut part = 1usize;
         let mut chunk = vec![0u8; part_size];
@@ -2026,12 +2063,8 @@ fn upload_after_hash<R: Read>(
                 break;
             }
             let data = chunk[..n].to_vec();
-            if let Some(h) = verify_md5.as_mut() {
-                h.update(&data);
-            }
-            if let Some(h) = verify_sha.as_mut() {
-                h.update(&data);
-            }
+            verify_md5.update(&data);
+            verify_sha.update(&data);
             verify_total = verify_total.saturating_add(n as u64);
             // 第 N 片的 HashCtx 是「前 N-1 片都喂完」的 SHA1 中间态。
             let ctx_b64 = if part >= 2 {
@@ -2116,8 +2149,8 @@ fn upload_after_hash<R: Read>(
             }
         }
         if verify_second {
-            let m = hex(&verify_md5.take().unwrap().finalize());
-            let s = hex(&verify_sha.take().unwrap().finalize());
+            let m = hex(&verify_md5.finalize());
+            let s = hex(&verify_sha.finalize());
             if verify_total != size || m != md5_hex || s != sha1_hex {
                 return Err(err(
                     "源地址内容在两次读取之间发生变化（大小或校验值不一致），已中止上传",
@@ -2212,7 +2245,7 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
             "本机文件不存在或不是文件：{src}"
         )));
     }
-    let (dpath, file_name, pdir_fid, skipped) = prepare_upload_dest(api, dest)?;
+    let (target, skipped) = prepare_upload_dest(api, dest)?;
     if let Some(v) = skipped {
         return Ok(v);
     }
@@ -2220,18 +2253,20 @@ fn cmd_upload(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, AppErr
     let mut f = std::fs::File::open(file)?;
     let (size, md5_hex, sha1_hex) = hash_reader(&mut f, ctx)?;
     drop(f);
-    let mime = mime_of(&file_name);
+    let mime = mime_of(&target.file_name);
     let path = file.to_path_buf();
     upload_after_hash(
-        ctx,
-        api,
-        &dpath,
-        &file_name,
-        &pdir_fid,
-        size,
-        &md5_hex,
-        &sha1_hex,
-        &mime,
+        UploadJob {
+            ctx,
+            api,
+            target,
+            digest: UploadDigest {
+                size,
+                md5: md5_hex,
+                sha1: sha1_hex,
+                mime,
+            },
+        },
         move || Ok::<_, AppError>(std::fs::File::open(&path)?),
         false,
     )
@@ -2244,14 +2279,22 @@ const SOURCE_QUEUE: usize = 8;
 /// 把阻塞的 HTTP 响应读取放到工作线程，经有界 channel 交给主线程。
 /// 这样慢速/卡住的源站不会让取消按钮失效；空闲超过 30 秒则报读取超时。
 /// channel 有界（8 块 × 64 KiB），不会把整个文件缓冲进内存。
-struct SourceReader<'a> {
-    rx: Receiver<Result<Vec<u8>, String>>,
-    ctx: &'a Context,
+struct SourceBuffer {
     buf: Vec<u8>,
     pos: usize,
     eof: bool,
+}
+
+struct SourceTiming {
     last_data: Instant,
     idle_timeout: Duration,
+}
+
+struct SourceReader<'a> {
+    rx: Receiver<Result<Vec<u8>, String>>,
+    ctx: &'a Context,
+    buffer: SourceBuffer,
+    timing: SourceTiming,
 }
 
 impl Read for SourceReader<'_> {
@@ -2260,13 +2303,13 @@ impl Read for SourceReader<'_> {
             return Ok(0);
         }
         loop {
-            if self.pos < self.buf.len() {
-                let n = (self.buf.len() - self.pos).min(out.len());
-                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-                self.pos += n;
+            if self.buffer.pos < self.buffer.buf.len() {
+                let n = (self.buffer.buf.len() - self.buffer.pos).min(out.len());
+                out[..n].copy_from_slice(&self.buffer.buf[self.buffer.pos..self.buffer.pos + n]);
+                self.buffer.pos += n;
                 return Ok(n);
             }
-            if self.eof {
+            if self.buffer.eof {
                 return Ok(0);
             }
             if self.ctx.is_cancelled() {
@@ -2278,21 +2321,24 @@ impl Read for SourceReader<'_> {
             match self.rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(Ok(chunk)) => {
                     if chunk.is_empty() {
-                        self.eof = true;
+                        self.buffer.eof = true;
                         return Ok(0);
                     }
-                    self.last_data = Instant::now();
-                    self.buf = chunk;
-                    self.pos = 0;
+                    self.timing.last_data = Instant::now();
+                    self.buffer.buf = chunk;
+                    self.buffer.pos = 0;
                 }
                 Ok(Err(message)) => {
                     return Err(std::io::Error::other(message));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if self.last_data.elapsed() >= self.idle_timeout {
+                    if self.timing.last_data.elapsed() >= self.timing.idle_timeout {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
-                            format!("源地址超过 {} 秒没有返回数据", self.idle_timeout.as_secs()),
+                            format!(
+                                "源地址超过 {} 秒没有返回数据",
+                                self.timing.idle_timeout.as_secs()
+                            ),
                         ));
                     }
                 }
@@ -2307,70 +2353,83 @@ impl Read for SourceReader<'_> {
     }
 }
 
+#[derive(Clone)]
+struct SourceHeaders {
+    cookie: Option<reqwest::header::HeaderValue>,
+    referer: Option<reqwest::header::HeaderValue>,
+}
+
 fn spawn_source_reader<'a>(
     ctx: &'a Context,
     client: Client,
     url: Url,
-    cookie: Option<reqwest::header::HeaderValue>,
-    referer: Option<reqwest::header::HeaderValue>,
-) -> SourceReader<'a> {
+    headers: SourceHeaders,
+) -> Result<SourceReader<'a>, AppError> {
     let (tx, rx) = sync_channel::<Result<Vec<u8>, String>>(SOURCE_QUEUE);
-    std::thread::spawn(move || {
-        let mut req = client
-            .get(url)
-            .header("Accept", "*/*")
-            .header("Accept-Encoding", "identity");
-        if let Some(h) = &cookie {
-            req = req.header(reqwest::header::COOKIE, h.clone());
-        }
-        if let Some(h) = &referer {
-            req = req.header(reqwest::header::REFERER, h.clone());
-        }
-        let mut resp = match req.send() {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = tx.send(Err(format!("请求源地址失败：{e}")));
+    let SourceHeaders { cookie, referer } = headers;
+    std::thread::Builder::new()
+        .name("upload-url-source".into())
+        .spawn(move || {
+            let mut req = client
+                .get(url)
+                .header("Accept", "*/*")
+                .header("Accept-Encoding", "identity");
+            if let Some(h) = &cookie {
+                req = req.header(reqwest::header::COOKIE, h.clone());
+            }
+            if let Some(h) = &referer {
+                req = req.header(reqwest::header::REFERER, h.clone());
+            }
+            let mut resp = match req.send() {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(Err(format!("请求源地址失败：{e}")));
+                    return;
+                }
+            };
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let mut body = String::new();
+                let _ = resp.take(400).read_to_string(&mut body);
+                let _ = tx.send(Err(format!(
+                    "源地址返回 HTTP {st}：{}",
+                    clip_utf8(body.trim(), 300)
+                )));
                 return;
             }
-        };
-        if !resp.status().is_success() {
-            let st = resp.status();
-            let mut body = String::new();
-            let _ = resp.take(400).read_to_string(&mut body);
-            let _ = tx.send(Err(format!(
-                "源地址返回 HTTP {st}：{}",
-                clip_utf8(body.trim(), 300)
-            )));
-            return;
-        }
-        let mut buf = vec![0u8; SOURCE_CHUNK];
-        loop {
-            match resp.read(&mut buf) {
-                Ok(0) => {
-                    let _ = tx.send(Ok(Vec::new()));
-                    break;
-                }
-                Ok(n) => {
-                    if tx.send(Ok(buf[..n].to_vec())).is_err() {
+            let mut buf = vec![0u8; SOURCE_CHUNK];
+            loop {
+                match resp.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = tx.send(Ok(Vec::new()));
+                        break;
+                    }
+                    Ok(n) => {
+                        if tx.send(Ok(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("读取源地址失败：{e}")));
                         break;
                     }
                 }
-                Err(e) => {
-                    let _ = tx.send(Err(format!("读取源地址失败：{e}")));
-                    break;
-                }
             }
-        }
-    });
-    SourceReader {
+        })
+        .map_err(|e| err(format!("启动源地址读取线程失败：{e}")))?;
+    Ok(SourceReader {
         rx,
         ctx,
-        buf: Vec::new(),
-        pos: 0,
-        eof: false,
-        last_data: Instant::now(),
-        idle_timeout: SOURCE_IDLE_TIMEOUT,
-    }
+        buffer: SourceBuffer {
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+        },
+        timing: SourceTiming {
+            last_data: Instant::now(),
+            idle_timeout: SOURCE_IDLE_TIMEOUT,
+        },
+    })
 }
 
 /// 只允许 http/https；拒绝 file:// / data: 等本地协议。
@@ -2425,7 +2484,7 @@ fn cmd_upload_url(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, Ap
     let url = parse_source_url(url_raw)?;
     let cookie = optional_header(opt(argv, 3), "Cookie 请求头")?;
     let referer = optional_header(opt(argv, 4), "Referer 请求头")?;
-    let (dpath, file_name, pdir_fid, skipped) = prepare_upload_dest(api, dest)?;
+    let (target, skipped) = prepare_upload_dest(api, dest)?;
     if let Some(v) = skipped {
         return Ok(v);
     }
@@ -2436,42 +2495,33 @@ fn cmd_upload_url(ctx: &Context, api: &Api, argv: &[String]) -> Result<Value, Ap
         .user_agent(UA_DL)
         .build()
         .map_err(|e| err(format!("构建源地址 HTTP 客户端失败：{e}")))?;
+    let headers = SourceHeaders { cookie, referer };
     ctx.log(
         LogLevel::Info,
         format!(
-            "无落盘上传：流式读取 {} → {dpath}（不写入本机磁盘）",
-            redact_url(&url)
+            "无落盘上传：流式读取 {} → {}（不写入本机磁盘）",
+            redact_url(&url),
+            target.dpath
         ),
     );
-    let mut first = spawn_source_reader(
-        ctx,
-        client.clone(),
-        url.clone(),
-        cookie.clone(),
-        referer.clone(),
-    );
+    let open_reader = || spawn_source_reader(ctx, client.clone(), url.clone(), headers.clone());
+    let mut first = open_reader()?;
     let (size, md5_hex, sha1_hex) = hash_reader(&mut first, ctx)?;
     drop(first);
-    let mime = mime_of(&file_name);
+    let mime = mime_of(&target.file_name);
     upload_after_hash(
-        ctx,
-        api,
-        &dpath,
-        &file_name,
-        &pdir_fid,
-        size,
-        &md5_hex,
-        &sha1_hex,
-        &mime,
-        || {
-            Ok(spawn_source_reader(
-                ctx,
-                client.clone(),
-                url.clone(),
-                cookie.clone(),
-                referer.clone(),
-            ))
+        UploadJob {
+            ctx,
+            api,
+            target,
+            digest: UploadDigest {
+                size,
+                md5: md5_hex,
+                sha1: sha1_hex,
+                mime,
+            },
         },
+        open_reader,
         true,
     )
 }
@@ -3187,11 +3237,15 @@ mod tests {
         let mut reader = SourceReader {
             rx: chunk_rx,
             ctx: &ctx,
-            buf: Vec::new(),
-            pos: 0,
-            eof: false,
-            last_data: Instant::now(),
-            idle_timeout: Duration::from_secs(30),
+            buffer: SourceBuffer {
+                buf: Vec::new(),
+                pos: 0,
+                eof: false,
+            },
+            timing: SourceTiming {
+                last_data: Instant::now(),
+                idle_timeout: Duration::from_secs(30),
+            },
         };
         let mut out = [0u8; 8];
         let err = reader.read(&mut out).unwrap_err();
@@ -3207,11 +3261,15 @@ mod tests {
         let mut reader2 = SourceReader {
             rx: rx2,
             ctx: &ctx2,
-            buf: Vec::new(),
-            pos: 0,
-            eof: false,
-            last_data: Instant::now(),
-            idle_timeout: Duration::from_millis(50),
+            buffer: SourceBuffer {
+                buf: Vec::new(),
+                pos: 0,
+                eof: false,
+            },
+            timing: SourceTiming {
+                last_data: Instant::now(),
+                idle_timeout: Duration::from_millis(50),
+            },
         };
         let err2 = reader2.read(&mut out).unwrap_err();
         assert_eq!(err2.kind(), std::io::ErrorKind::TimedOut);
