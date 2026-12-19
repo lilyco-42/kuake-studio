@@ -27,6 +27,8 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$USER_HOME/.config}"
 AUTOSTART_DIR="$CONFIG_DIR/autostart"
 AUTOSTART="$AUTOSTART_DIR/kuake-studio.desktop"
 OPT="$USER_HOME/.local/opt/kuake-studio"
+# 旧版（0.5.20 之前）装在这里；升级时整体迁到 $OPT，不留下半截副本
+LEGACY_OPT="$USER_HOME/.local/bin/kuake-studio"
 APPS="$USER_HOME/.local/share/applications"
 ICON_DIR="$USER_HOME/.local/share/icons/hicolor/1024x1024/apps"
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
@@ -90,7 +92,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   cleanup_legacy_systemd
   rm -f "$AUTOSTART" "$APPS/kuake-studio.desktop" "$ICON_DIR/kuake-studio.png" "$DESKTOP_DIR/夸克网盘.desktop"
   rm -f "$USER_HOME"/.local/share/icons/hicolor/*/apps/kuake-studio.png
-  rm -rf "$OPT"
+  rm -rf "$OPT" "$LEGACY_OPT"
   echo "✓ 已卸载 kuake-studio 桌面入口（凭据与下载文件未动）"
   if [ "$LEGACY_CLEANED" = 1 ]; then
     echo "→ 旧版 systemd --user 登录项已一并清理"
@@ -112,6 +114,13 @@ version="$(sed -n '1s/^kuake-studio \([^ ]*\) .*/\1/p' <<< "$help")"
 cleanup_legacy_systemd
 if [ "$LEGACY_CLEANED" = 1 ]; then
   echo "→ 旧版 systemd --user 登录项已清理：开机自启现在只由 XDG 登录项控制"
+fi
+# 旧安装位置整体迁移：否则旧二进制继续在 8787 上跑，新版起不来
+if [ -d "$LEGACY_OPT" ] && [ "$LEGACY_OPT" != "$OPT" ]; then
+  echo "→ 迁移旧安装目录 $LEGACY_OPT → $OPT"
+  mkdir -p "$OPT"
+  cp -a "$LEGACY_OPT/." "$OPT/"
+  rm -rf "$LEGACY_OPT"
 fi
 mkdir -p "$OPT" "$AUTOSTART_DIR" "$APPS" "$ICON_DIR" "$DESKTOP_DIR"
 staged_bin="$(mktemp "$OPT/.kuake-studio.XXXXXX")"

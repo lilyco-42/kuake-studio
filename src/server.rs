@@ -646,8 +646,10 @@ async fn static_handler(State(state): State<Arc<AppState>>, uri: Uri) -> Respons
             Ok(b) => (b, rel.to_string()),
             Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response(),
         }
-    } else {
-        // SPA 回退：非静态资源路径一律给 index.html
+    } else if rel.ends_with(".html") || !rel.contains('.') {
+        // SPA 回退：只有页面路径（无扩展名或 .html）才给 index.html。
+        // 缺失的 js / css / png 必须 404：否则浏览器把 index.html 当作脚本或样式表
+        // 解析，页面白屏且报错指向资源，而不是「资源丢了」这个真正的原因。
         let index = state.dist.join("index.html");
         match std::fs::read(&index) {
             Ok(b) => (b, "index.html".to_string()),
@@ -657,9 +659,11 @@ async fn static_handler(State(state): State<Arc<AppState>>, uri: Uri) -> Respons
                     [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
                     FALLBACK_HTML,
                 )
-                    .into_response()
+                    .into_response();
             }
         }
+    } else {
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
     };
 
     let mut resp = (StatusCode::OK, bytes).into_response();
@@ -881,5 +885,54 @@ mod tests {
     fn content_types_are_explicit() {
         assert!(content_type("a.js").starts_with("text/javascript"));
         assert_eq!(content_type("a.css"), "text/css; charset=utf-8");
+    }
+
+    /// 缺失的静态资源必须 404，不能回退成 index.html：否则浏览器把整页 HTML
+    /// 当脚本 / 样式表解析，白屏且报错指向错误的地方。页面路径仍走 SPA 回退。
+    #[tokio::test]
+    async fn missing_assets_404_but_page_paths_fall_back() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dist = std::env::temp_dir().join(format!("kuake-dist-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "<!doctype html><title>t</title>").unwrap();
+        let state = build_state(Registry::new(), "t".into(), dist.clone());
+        let app = axum::Router::new()
+            .fallback(static_handler)
+            .with_state(state);
+
+        // 端口 0 由内核分配，避免和正在运行的 8787 实例冲突
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let status = |uri: &'static str| async move {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let req = format!(
+                "GET {uri} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = String::new();
+            s.read_to_string(&mut buf).await.unwrap();
+            buf.split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string()
+        };
+
+        for uri in ["/", "/files", "/settings.html"] {
+            assert_eq!(status(uri).await, "200", "{uri} 应回退到 index.html");
+        }
+        for uri in [
+            "/assets/index-missing.js",
+            "/assets/style-missing.css",
+            "/icon-32.png",
+        ] {
+            assert_eq!(status(uri).await, "404", "{uri} 缺失时应 404");
+        }
+
+        let _ = std::fs::remove_dir_all(&dist);
     }
 }
