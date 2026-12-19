@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boot, startRun, uploadTempRaw } from "@/lib/api";
+import { boot, startRun, subscribe, uploadTempRaw } from "@/lib/api";
 
 const realFetch = globalThis.fetch;
 
@@ -72,6 +72,85 @@ describe("上传暂存", () => {
       expect(seen[0].body).toBe(blob);
     } finally {
       globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("运行事件订阅", () => {
+  const realES = globalThis.EventSource;
+  let last: FakeES | null = null;
+  class FakeES {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    readyState = 1;
+    onmessage: ((m: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(public url: string) {
+      last = this;
+    }
+    close() {
+      this.readyState = 2;
+    }
+    emit(data: unknown) {
+      this.onmessage?.({ data: JSON.stringify(data) });
+    }
+  }
+  const useFake = () => {
+    last = null;
+    (globalThis as { EventSource: unknown }).EventSource = FakeES;
+  };
+  const restore = () => {
+    (globalThis as { EventSource: unknown }).EventSource = realES;
+  };
+  const esOf = (): FakeES => {
+    if (!last) throw new Error("没有创建 EventSource");
+    return last;
+  };
+
+  test("done 消息给出信封", async () => {
+    useFake();
+    try {
+      const h = subscribe("sid-1");
+      esOf().emit({ type: "done", result: { success: true, data: { ok: 1 } }, duration_ms: 3 });
+      expect(await h.done).toEqual({ success: true, data: { ok: 1 } });
+    } finally {
+      restore();
+    }
+  });
+
+  test("服务端关闭连接时，已排队的终态消息不会被 onerror 抢走", async () => {
+    useFake();
+    try {
+      const h = subscribe("sid-2");
+      const es = esOf();
+      // 浏览器先报 onerror（流结束），终态消息随后才被派发
+      es.readyState = 2;
+      es.onerror?.();
+      es.emit({ type: "done", result: { success: true, data: 42 }, duration_ms: 1 });
+      expect(await h.done).toEqual({ success: true, data: 42 });
+    } finally {
+      restore();
+    }
+  });
+
+  test("可重连的 onerror（CONNECTING）不结束订阅", async () => {
+    useFake();
+    try {
+      const h = subscribe("sid-3");
+      const es = esOf();
+      es.readyState = 0;
+      es.onerror?.();
+      let settled = false;
+      void h.done.then(() => {
+        settled = true;
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(settled).toBe(false);
+      es.emit({ type: "done", result: { success: true }, duration_ms: 1 });
+      await h.done;
+    } finally {
+      restore();
     }
   });
 });

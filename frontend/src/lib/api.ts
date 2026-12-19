@@ -207,8 +207,12 @@ export function subscribe(sid: string): RunHandle {
       }
     };
     es.onerror = () => {
-      // 服务端流结束会触发 onerror；只要没收到终态就当作连接断开
-      finish(null);
+      // 服务端流结束时浏览器先报 onerror；readyState=CONNECTING 表示它还会自动
+      // 重连（比如 keep-alive 超时），不能就此判死。只有 CLOSED 才是真断开。
+      // 另外把已经排队但尚未派发的终态消息让出一次事件循环再判断：否则最后一条
+      // done/error 会连同 done 一起丢掉，前端只看到「上传没有返回结果」。
+      if (es.readyState === EventSource.CONNECTING) return;
+      setTimeout(() => finish(null), 0);
     };
   });
 
