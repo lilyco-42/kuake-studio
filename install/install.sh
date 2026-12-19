@@ -2,7 +2,7 @@
 # kuake-studio 一键安装（Linux / macOS）
 #
 #   curl -fsSL https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- v0.5.20     # 指定版本
+#   curl -fsSL .../install.sh | bash -s -- v0.5.21     # 指定版本
 #   ./install.sh --uninstall                          # 卸载入口（不动凭据与已下载文件）
 #
 # 做的事：识别系统 → 下载对应 Release 资产 → 用 SHA256SUMS 校验 → 交给包内安装器
