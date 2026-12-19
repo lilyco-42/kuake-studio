@@ -17,6 +17,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 const ICON_W: u32 = 64;
 const ICON_H: u32 = 64;
 const MENU_OPEN: &str = "open";
+const MENU_RESTART: &str = "restart";
 const MENU_AUTOSTART: &str = "autostart";
 const MENU_QUIT: &str = "quit";
 
@@ -51,6 +52,7 @@ pub fn run(opts: &Options, server_exit: &std::sync::mpsc::Receiver<i32>) -> i32 
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             match ev.id.0.as_str() {
                 MENU_OPEN => open_ui(&opts.url),
+                MENU_RESTART => restart(opts),
                 MENU_AUTOSTART => toggle_autostart(&session.autostart, opts.port),
                 MENU_QUIT => return 0,
                 _ => {}
@@ -83,6 +85,31 @@ fn open_ui(url: &str) {
     let _ = crate::open_browser(url);
 }
 
+/// 「重启服务」：装完新版后不必再手动找旧进程杀。
+///
+/// 用 `--port <当前端口> --no-open` 重新 exec 自己：exec 让进程号与监听套接字
+/// 原地交接，端口不会出现新旧实例都抢不到的空窗；新进程的启动流程里
+/// already_running 会探测并 bind，失败时也只是回到当前流程。
+fn restart(opts: &Options) {
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("[kuake-studio] 重启失败：无法定位自身可执行文件");
+        return;
+    };
+    let args = ["--port", &opts.port.to_string(), "--no-open"];
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(args).exec();
+        eprintln!("[kuake-studio] 重启失败: {err}（继续运行当前实例）");
+    }
+    // 非 unix 平台：拉起新进程后退出当前实例。
+    #[cfg(not(unix))]
+    match std::process::Command::new(&exe).args(args).spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(err) => eprintln!("[kuake-studio] 重启失败: {err}（继续运行当前实例）"),
+    }
+}
+
 fn build() -> Result<Session, String> {
     #[cfg(target_os = "macos")]
     {
@@ -93,11 +120,12 @@ fn build() -> Result<Session, String> {
 
     let menu = Menu::new();
     let open = MenuItem::with_id(MENU_OPEN, "打开界面", true, None);
+    let restart = MenuItem::with_id(MENU_RESTART, "重启服务", true, None);
     let sep = PredefinedMenuItem::separator();
     let autostart =
         CheckMenuItem::with_id(MENU_AUTOSTART, "开机自启", true, autostart_enabled(), None);
     let quit = MenuItem::with_id(MENU_QUIT, "退出", true, None);
-    menu.append_items(&[&open, &sep, &autostart, &quit])
+    menu.append_items(&[&open, &restart, &sep, &autostart, &quit])
         .map_err(|e| format!("装配托盘菜单失败: {e}"))?;
 
     let icon = Icon::from_rgba(
