@@ -19,6 +19,7 @@ import { Separator } from "@/components/ui/separator";
 import { AdSlot } from "@/components/commercial/ad-slot";
 import { LicenseBox } from "@/components/commercial/license-box";
 import { contactLines, safeExternalUrl } from "@/lib/commercial-core";
+import { checkUpdate, type UpdateCheck } from "@/lib/api";
 import { refreshCloudConfig } from "@/lib/commercial";
 import { useI18n } from "@/lib/i18n";
 import { useRunner } from "@/lib/store";
@@ -49,8 +50,21 @@ export function AboutView() {
   const { info, commercial, setCommercial } = useRunner();
   const { t, lang } = useI18n();
   const [refreshing, setRefreshing] = React.useState(false);
+  const [checking, setChecking] = React.useState(false);
+  const [update, setUpdate] = React.useState<UpdateCheck | null>(null);
   const cfg = commercial.config;
   const cloud = cfg.cloud;
+
+  const onCheckUpdate = async () => {
+    setChecking(true);
+    try {
+      setUpdate(await checkUpdate());
+    } catch (e) {
+      toast.error(t("about.updateFail") + ": " + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -90,6 +104,43 @@ export function AboutView() {
               ))}
               <Separator className="my-2" />
               <Row label={t("about.version")} value={"v" + (info?.version ?? "?")} />
+              <div className="flex items-center justify-end gap-2 py-1">
+                <Button variant="outline" size="sm" disabled={checking} onClick={() => void onCheckUpdate()}>
+                  <RefreshCw className={"size-3.5 " + (checking ? "animate-spin" : "")} />{" "}
+                  {t(checking ? "about.checking" : "about.checkUpdate")}
+                </Button>
+              </div>
+              {update ? (
+                <div className="rounded-md border bg-muted/30 px-2 py-1.5 text-[11px] leading-5">
+                  {!update.ok ? (
+                    <span className="text-destructive">
+                      {t("about.updateFail")}：{update.error ?? "?"}
+                    </span>
+                  ) : update.update_available ? (
+                    <>
+                      <div className="font-medium text-primary">
+                        {t("about.updateAvailable", {
+                          latest: update.latest ?? "?",
+                          current: update.current,
+                        })}
+                      </div>
+                      <div className="text-muted-foreground">{t("about.updateHint")}</div>
+                      {safeExternalUrl(update.url) ? (
+                        <a
+                          href={safeExternalUrl(update.url) ?? undefined}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="inline-flex items-center gap-1 text-primary hover:underline"
+                        >
+                          {t("about.updateOpen")} <ExternalLink className="size-3" />
+                        </a>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="text-success">✓ {t("about.upToDate")}</span>
+                  )}
+                </div>
+              ) : null}
               <Row label={t("about.backend")} value={t(info?.backend === "cli" ? "about.cli" : "about.native")} />
               <Row label={t("about.repo")} value="lilyco-42/kuake-studio" href={REPO} />
             </CardContent>
