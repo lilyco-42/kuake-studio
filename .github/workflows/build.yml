@@ -785,7 +785,7 @@ jobs:
             printf '%s\n' \
               '- Windows：`kuake-studio-*-windows-x64.zip`（解压即用）/ `*.msi`（安装包）' \
               '- Linux：`kuake-studio-*-linux-x64.tar.gz` 解压后运行一次 `./install.sh`（桌面图标 + 开机自启，双击即用）' \
-              '- Linux 升级：v0.5.2–0.5.6 装过的旧 `systemd --user` 登录项由 `./install.sh` 自动清理，开机自启只留托盘勾选框控制的那一份' \
+              '- Linux 升级：旧版装在 `~/.local/bin/kuake-studio` 时由 `./install.sh` 自动迁移到 `~/.local/opt/kuake-studio`；v0.5.2–v0.5.6 的 `systemd --user` 登录项也会一并清理，开机自启只留托盘勾选框控制的那一份' \
               '- macOS：`kuake-studio-*-macos-universal.tar.gz` 或解压出的 `kuake-studio.app`（未签名，首次打开需右键 → 打开）' \
               '' \
               '桌面三平台启动后都会自动打开浏览器，用户无需知道 IP / 端口（服务只监听 127.0.0.1:8787）。' \
