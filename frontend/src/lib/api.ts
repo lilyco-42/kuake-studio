@@ -170,6 +170,23 @@ export async function loginCancel(sid: string): Promise<void> {
   );
 }
 
+export interface UpdateCheck {
+  ok: boolean;
+  current: string;
+  latest?: string;
+  tag?: string;
+  url?: string;
+  update_available?: boolean;
+  error?: string;
+}
+
+/** 检查有没有新版（后端去问 GitHub，离线时返回 ok:false + error，不抛错） */
+export async function checkUpdate(): Promise<UpdateCheck> {
+  const res = await fetch("/api/update/check", { cache: "no-store" });
+  if (!res.ok) throw new Error(`检查更新失败 (${res.status})`);
+  return res.json();
+}
+
 export interface RunHandle {
   /** 事件回调 */
   onEvent: (fn: (e: RunEvent) => void) => void;

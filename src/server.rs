@@ -495,6 +495,83 @@ async fn api_boot(State(state): State<Arc<AppState>>) -> Response {
     .into_response()
 }
 
+/// 检查有没有新版：读 GitHub 的 latest release（只读、无副作用，和 /api/boot 一样
+/// 只做回环 Host 校验）。前端只拿它来提示，下载仍交给用户自己的安装脚本。
+///
+/// 网络不通时返回 200 + `{ok:false,error}` 而不是 5xx：客户端在离线环境里
+/// 不应该因为「检查更新」失败而弹出错误流。
+async fn api_update_check(State(_state): State<Arc<AppState>>) -> Response {
+    let current = env!("CARGO_PKG_VERSION");
+    let result = tokio::task::spawn_blocking(fetch_update_status)
+        .await
+        .unwrap_or_else(|e| {
+            Err(lilyco_update::UpdateError::Network(format!(
+                "检查更新任务失败: {e}"
+            )))
+        });
+    match result {
+        Ok(status) => {
+            let (latest, page_url) = match &status {
+                lilyco_update::UpdateStatus::UpToDate { current } => (
+                    current.clone(),
+                    "https://github.com/lilyco-42/kuake-studio/releases/latest".to_string(),
+                ),
+                lilyco_update::UpdateStatus::Available {
+                    latest, manifest, ..
+                } => (
+                    latest.clone(),
+                    manifest.notes_url.clone().unwrap_or_else(|| {
+                        format!("https://github.com/lilyco-42/kuake-studio/releases/tag/v{latest}")
+                    }),
+                ),
+            };
+            Json(serde_json::json!({
+                "ok": true,
+                "current": current,
+                "latest": latest,
+                "tag": format!("v{latest}"),
+                "url": page_url,
+                "update_available": status.is_available(),
+            }))
+            .into_response()
+        }
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "current": current,
+            "error": e.to_string(),
+        }))
+        .into_response(),
+    }
+}
+
+/// 用 lilyco-update 问 GitHub 最新版本并和本机版本比较。
+/// 阻塞请求，调用方必须放进 spawn_blocking。
+fn fetch_update_status() -> Result<lilyco_update::UpdateStatus, lilyco_update::UpdateError> {
+    use lilyco_update::Provider;
+    // 缓存放用户缓存目录：GitHub 对匿名请求限流，定时检查时靠 ETag 省次数。
+    let cache_dir = std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("LOCALAPPDATA")
+                .ok()
+                .map(std::path::PathBuf::from)
+        })
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| std::path::PathBuf::from(h).join(".cache"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+        .join("kuake-studio")
+        .join("update");
+    let provider = lilyco_update::http::GitHubReleases::new("lilyco-42", "kuake-studio")
+        .with_cache(lilyco_update::Cache::new(cache_dir));
+    let manifest = provider.latest()?;
+    lilyco_update::check(env!("CARGO_PKG_VERSION"), manifest)
+}
+
 /// 前端唯一的命令清单来源：直接吐 CommandSchema 数组。
 /// 前端据此渲染表单（Flag→Switch、Enum→Select、Number→带 min/max 的 Input…），
 /// 不硬编码任何 kuake 命令 —— 后端加一条命令，UI 自动多一个入口。
@@ -763,6 +840,7 @@ pub async fn serve(state: Arc<AppState>, port: u16) -> std::io::Result<()> {
 
     let app = Router::new()
         .route("/api/boot", get(api_boot))
+        .route("/api/update/check", get(api_update_check))
         .route("/api/schema", get(api_schema))
         .route("/api/run", post(api_run))
         .route("/api/progress/{sid}", get(api_progress))
@@ -885,6 +963,34 @@ mod tests {
     fn content_types_are_explicit() {
         assert!(content_type("a.js").starts_with("text/javascript"));
         assert_eq!(content_type("a.css"), "text/css; charset=utf-8");
+    }
+
+    /// 版本比较现由 lilyco-update 提供，这里只钉住接口接线：
+    /// 清单版本更新时给出 Available，否则 UpToDate。
+    #[test]
+    fn update_check_reports_newer_version() {
+        use lilyco_update::UpdateStatus;
+        let manifest = |v: &str| {
+            lilyco_update::Manifest::parse(&format!(
+                r#"{{"version":"{v}","assets":[{{"platform":"linux-x64",
+                  "url":"https://github.com/x/y-linux-x64.tar.gz","sha256":"{}"}}]}}"#,
+                "a".repeat(64)
+            ))
+            .unwrap()
+        };
+        assert!(matches!(
+            lilyco_update::check("0.5.20", manifest("0.5.21")).unwrap(),
+            UpdateStatus::Available { .. }
+        ));
+        assert!(matches!(
+            lilyco_update::check("0.5.21", manifest("0.5.21")).unwrap(),
+            UpdateStatus::UpToDate { .. }
+        ));
+        // 数字比较，不是字典序
+        assert!(matches!(
+            lilyco_update::check("0.5.20", manifest("0.5.9")).unwrap(),
+            UpdateStatus::UpToDate { .. }
+        ));
     }
 
     /// 缺失的静态资源必须 404，不能回退成 index.html：否则浏览器把整页 HTML
