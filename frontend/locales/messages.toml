@@ -363,6 +363,41 @@ zh = "项目仓库"
 en = "Repository"
 
 [[message]]
+key = "about.checkUpdate"
+zh = "检查更新"
+en = "Check for updates"
+
+[[message]]
+key = "about.checking"
+zh = "检查中…"
+en = "Checking…"
+
+[[message]]
+key = "about.upToDate"
+zh = "已是最新版本"
+en = "You're on the latest version"
+
+[[message]]
+key = "about.updateAvailable"
+zh = "有新版本 {latest}（当前 {current}）"
+en = "New version {latest} is available (current {current})"
+
+[[message]]
+key = "about.updateHint"
+zh = "升级：终端运行 curl -fsSL https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.sh | bash，再在托盘菜单点「重启服务」"
+en = "Upgrade: run curl -fsSL https://github.com/lilyco-42/kuake-studio/releases/latest/download/install.sh | bash, then choose Restart service from the tray menu"
+
+[[message]]
+key = "about.updateOpen"
+zh = "打开发布页"
+en = "Open release page"
+
+[[message]]
+key = "about.updateFail"
+zh = "检查更新失败"
+en = "Update check failed"
+
+[[message]]
 key = "about.shared"
 zh = "赞助图来源（shared 仓库）"
 en = "Sponsor images (shared repo)"

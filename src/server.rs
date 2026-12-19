@@ -495,6 +495,95 @@ async fn api_boot(State(state): State<Arc<AppState>>) -> Response {
     .into_response()
 }
 
+/// 检查有没有新版：读 GitHub 的 latest release（只读、无副作用，和 /api/boot 一样
+/// 只做回环 Host 校验）。前端只拿它来提示，下载仍交给用户自己的安装脚本。
+///
+/// 网络不通时返回 200 + `{ok:false,error}` 而不是 5xx：客户端在离线环境里
+/// 不应该因为「检查更新」失败而弹出错误流。
+async fn api_update_check(State(_state): State<Arc<AppState>>) -> Response {
+    let current = env!("CARGO_PKG_VERSION");
+    let latest = tokio::task::spawn_blocking(fetch_latest_release)
+        .await
+        .unwrap_or_else(|e| Err(format!("检查更新任务失败: {e}")));
+    match latest {
+        Ok((tag, url)) => {
+            let latest = tag.trim_start_matches('v').to_string();
+            Json(serde_json::json!({
+                "ok": true,
+                "current": current,
+                "latest": latest,
+                "tag": tag,
+                "url": url,
+                "update_available": version_gt(&latest, current),
+            }))
+            .into_response()
+        }
+        Err(e) => Json(serde_json::json!({
+            "ok": false,
+            "current": current,
+            "error": e,
+        }))
+        .into_response(),
+    }
+}
+
+/// 问 GitHub 要最新 release 的 tag 与页面地址。
+/// reqwest::blocking 不能跑在 tokio 线程里，调用方必须放进 spawn_blocking。
+fn fetch_latest_release() -> Result<(String, String), String> {
+    const API: &str = "https://api.github.com/repos/lilyco-42/kuake-studio/releases/latest";
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("无法创建 HTTP 客户端: {e}"))?;
+    let resp = client
+        .get(API)
+        .header(
+            "User-Agent",
+            concat!("kuake-studio/", env!("CARGO_PKG_VERSION")),
+        )
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .map_err(|e| format!("无法连接 GitHub: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub 返回 HTTP {}", resp.status().as_u16()));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| format!("解析响应失败: {e}"))?;
+    let tag = v["tag_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("响应里没有 tag_name")?
+        .to_string();
+    let url = v["html_url"]
+        .as_str()
+        .unwrap_or("https://github.com/lilyco-42/kuake-studio/releases/latest")
+        .to_string();
+    Ok((tag, url))
+}
+
+/// 是否 `latest` 比 `current` 新：按数字段比较，非数字后缀（如 `-rc1`）先剥掉。
+/// 段数不同时短的一方缺位按 0 算（0.6 == 0.6.0）。
+fn version_gt(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.split('-')
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let (a, b) = (parse(latest), parse(current));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (
+            a.get(i).copied().unwrap_or(0),
+            b.get(i).copied().unwrap_or(0),
+        );
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
 /// 前端唯一的命令清单来源：直接吐 CommandSchema 数组。
 /// 前端据此渲染表单（Flag→Switch、Enum→Select、Number→带 min/max 的 Input…），
 /// 不硬编码任何 kuake 命令 —— 后端加一条命令，UI 自动多一个入口。
@@ -763,6 +852,7 @@ pub async fn serve(state: Arc<AppState>, port: u16) -> std::io::Result<()> {
 
     let app = Router::new()
         .route("/api/boot", get(api_boot))
+        .route("/api/update/check", get(api_update_check))
         .route("/api/schema", get(api_schema))
         .route("/api/run", post(api_run))
         .route("/api/progress/{sid}", get(api_progress))
@@ -885,6 +975,17 @@ mod tests {
     fn content_types_are_explicit() {
         assert!(content_type("a.js").starts_with("text/javascript"));
         assert_eq!(content_type("a.css"), "text/css; charset=utf-8");
+    }
+
+    #[test]
+    fn version_comparison_is_numeric() {
+        use super::version_gt;
+        assert!(version_gt("0.5.21", "0.5.20"));
+        assert!(!version_gt("0.5.20", "0.5.20"));
+        assert!(!version_gt("0.5.9", "0.5.20"), "按数字比较，不是字典序");
+        assert!(version_gt("0.6", "0.5.99"));
+        assert!(!version_gt("0.6", "0.6.0"), "缺位按 0 算");
+        assert!(version_gt("1.0.0-rc1", "0.9.0"), "预发布后缀先剥掉再比");
     }
 
     /// 缺失的静态资源必须 404，不能回退成 index.html：否则浏览器把整页 HTML
