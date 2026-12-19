@@ -164,7 +164,7 @@ export function UploadQueuePanel() {
           </Badge>
         )}
         <span className="truncate text-xs text-muted-foreground">
-          {counts.total - counts.done - counts.skipped - counts.failed}/{counts.total} · 完成 {counts.done} · 跳过 {counts.skipped} · 失败 {counts.failed}
+          {counts.finished}/{counts.total} · 完成 {counts.done} · 跳过 {counts.skipped} · 失败 {counts.failed}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <label className="flex items-center gap-1 text-[11px] text-muted-foreground" title="同时上传的文件数">

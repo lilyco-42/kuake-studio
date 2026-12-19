@@ -56,7 +56,15 @@ interface UploadQueueCtx {
   hover: boolean;
   running: boolean;
   percent: number;
-  counts: { total: number; done: number; skipped: number; failed: number };
+  counts: {
+    total: number;
+    /** 已结束的条目数（完成 + 跳过 + 失败 + 已停止），不含排队中 */
+    finished: number;
+    done: number;
+    skipped: number;
+    failed: number;
+    cancelled: number;
+  };
   enqueue: (files: DroppedFile[]) => void;
   enqueueFiles: (files: File[]) => void;
   stopAll: () => void;
@@ -299,9 +307,11 @@ export function UploadQueueProvider({ children }: { children: React.ReactNode })
   const finished = queue.filter((it) => !isActiveState(it.state)).length;
   const counts = {
     total,
+    finished,
     done: queue.filter((it) => it.state === "done").length,
     skipped: queue.filter((it) => it.state === "skipped").length,
     failed: queue.filter((it) => it.state === "failed").length,
+    cancelled: queue.filter((it) => it.state === "cancelled").length,
   };
   const percent = total === 0 ? 0 : Math.round((finished / total) * 100);
 
