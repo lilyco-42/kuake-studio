@@ -502,86 +502,74 @@ async fn api_boot(State(state): State<Arc<AppState>>) -> Response {
 /// 不应该因为「检查更新」失败而弹出错误流。
 async fn api_update_check(State(_state): State<Arc<AppState>>) -> Response {
     let current = env!("CARGO_PKG_VERSION");
-    let latest = tokio::task::spawn_blocking(fetch_latest_release)
+    let result = tokio::task::spawn_blocking(fetch_update_status)
         .await
-        .unwrap_or_else(|e| Err(format!("检查更新任务失败: {e}")));
-    match latest {
-        Ok((tag, url)) => {
-            let latest = tag.trim_start_matches('v').to_string();
+        .unwrap_or_else(|e| {
+            Err(lilyco_update::UpdateError::Network(format!(
+                "检查更新任务失败: {e}"
+            )))
+        });
+    match result {
+        Ok(status) => {
+            let (latest, page_url) = match &status {
+                lilyco_update::UpdateStatus::UpToDate { current } => (
+                    current.clone(),
+                    "https://github.com/lilyco-42/kuake-studio/releases/latest".to_string(),
+                ),
+                lilyco_update::UpdateStatus::Available {
+                    latest, manifest, ..
+                } => (
+                    latest.clone(),
+                    manifest.notes_url.clone().unwrap_or_else(|| {
+                        format!("https://github.com/lilyco-42/kuake-studio/releases/tag/v{latest}")
+                    }),
+                ),
+            };
             Json(serde_json::json!({
                 "ok": true,
                 "current": current,
                 "latest": latest,
-                "tag": tag,
-                "url": url,
-                "update_available": version_gt(&latest, current),
+                "tag": format!("v{latest}"),
+                "url": page_url,
+                "update_available": status.is_available(),
             }))
             .into_response()
         }
         Err(e) => Json(serde_json::json!({
             "ok": false,
             "current": current,
-            "error": e,
+            "error": e.to_string(),
         }))
         .into_response(),
     }
 }
 
-/// 问 GitHub 要最新 release 的 tag 与页面地址。
-/// reqwest::blocking 不能跑在 tokio 线程里，调用方必须放进 spawn_blocking。
-fn fetch_latest_release() -> Result<(String, String), String> {
-    const API: &str = "https://api.github.com/repos/lilyco-42/kuake-studio/releases/latest";
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|e| format!("无法创建 HTTP 客户端: {e}"))?;
-    let resp = client
-        .get(API)
-        .header(
-            "User-Agent",
-            concat!("kuake-studio/", env!("CARGO_PKG_VERSION")),
-        )
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .map_err(|e| format!("无法连接 GitHub: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub 返回 HTTP {}", resp.status().as_u16()));
-    }
-    let v: serde_json::Value = resp.json().map_err(|e| format!("解析响应失败: {e}"))?;
-    let tag = v["tag_name"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("响应里没有 tag_name")?
-        .to_string();
-    let url = v["html_url"]
-        .as_str()
-        .unwrap_or("https://github.com/lilyco-42/kuake-studio/releases/latest")
-        .to_string();
-    Ok((tag, url))
-}
-
-/// 是否 `latest` 比 `current` 新：按数字段比较，非数字后缀（如 `-rc1`）先剥掉。
-/// 段数不同时短的一方缺位按 0 算（0.6 == 0.6.0）。
-fn version_gt(latest: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Vec<u64> {
-        s.split('-')
-            .next()
-            .unwrap_or("")
-            .split('.')
-            .map(|p| p.parse::<u64>().unwrap_or(0))
-            .collect()
-    };
-    let (a, b) = (parse(latest), parse(current));
-    for i in 0..a.len().max(b.len()) {
-        let (x, y) = (
-            a.get(i).copied().unwrap_or(0),
-            b.get(i).copied().unwrap_or(0),
-        );
-        if x != y {
-            return x > y;
-        }
-    }
-    false
+/// 用 lilyco-update 问 GitHub 最新版本并和本机版本比较。
+/// 阻塞请求，调用方必须放进 spawn_blocking。
+fn fetch_update_status() -> Result<lilyco_update::UpdateStatus, lilyco_update::UpdateError> {
+    use lilyco_update::Provider;
+    // 缓存放用户缓存目录：GitHub 对匿名请求限流，定时检查时靠 ETag 省次数。
+    let cache_dir = std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("LOCALAPPDATA")
+                .ok()
+                .map(std::path::PathBuf::from)
+        })
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| std::path::PathBuf::from(h).join(".cache"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+        .join("kuake-studio")
+        .join("update");
+    let provider = lilyco_update::http::GitHubReleases::new("lilyco-42", "kuake-studio")
+        .with_cache(lilyco_update::Cache::new(cache_dir));
+    let manifest = provider.latest()?;
+    lilyco_update::check(env!("CARGO_PKG_VERSION"), manifest)
 }
 
 /// 前端唯一的命令清单来源：直接吐 CommandSchema 数组。
@@ -977,15 +965,32 @@ mod tests {
         assert_eq!(content_type("a.css"), "text/css; charset=utf-8");
     }
 
+    /// 版本比较现由 lilyco-update 提供，这里只钉住接口接线：
+    /// 清单版本更新时给出 Available，否则 UpToDate。
     #[test]
-    fn version_comparison_is_numeric() {
-        use super::version_gt;
-        assert!(version_gt("0.5.21", "0.5.20"));
-        assert!(!version_gt("0.5.20", "0.5.20"));
-        assert!(!version_gt("0.5.9", "0.5.20"), "按数字比较，不是字典序");
-        assert!(version_gt("0.6", "0.5.99"));
-        assert!(!version_gt("0.6", "0.6.0"), "缺位按 0 算");
-        assert!(version_gt("1.0.0-rc1", "0.9.0"), "预发布后缀先剥掉再比");
+    fn update_check_reports_newer_version() {
+        use lilyco_update::UpdateStatus;
+        let manifest = |v: &str| {
+            lilyco_update::Manifest::parse(&format!(
+                r#"{{"version":"{v}","assets":[{{"platform":"linux-x64",
+                  "url":"https://github.com/x/y-linux-x64.tar.gz","sha256":"{}"}}]}}"#,
+                "a".repeat(64)
+            ))
+            .unwrap()
+        };
+        assert!(matches!(
+            lilyco_update::check("0.5.20", manifest("0.5.21")).unwrap(),
+            UpdateStatus::Available { .. }
+        ));
+        assert!(matches!(
+            lilyco_update::check("0.5.21", manifest("0.5.21")).unwrap(),
+            UpdateStatus::UpToDate { .. }
+        ));
+        // 数字比较，不是字典序
+        assert!(matches!(
+            lilyco_update::check("0.5.20", manifest("0.5.9")).unwrap(),
+            UpdateStatus::UpToDate { .. }
+        ));
     }
 
     /// 缺失的静态资源必须 404，不能回退成 index.html：否则浏览器把整页 HTML
