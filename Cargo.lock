@@ -1424,7 +1424,7 @@ dependencies = [
 [[package]]
 name = "lilyco-update"
 version = "0.3.1"
-source = "git+https://github.com/lilyco-42/lilyco?rev=0b93e8a#0b93e8acac0bfb79098c5cb65d8fd7d34970b83c"
+source = "git+https://github.com/lilyco-42/lilyco?rev=b34186f#b34186f7fc5cf0bf6e3638d8a22e329b4376f255"
 dependencies = [
  "ed25519-dalek 3.0.0",
  "semver",
