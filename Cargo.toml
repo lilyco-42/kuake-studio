@@ -46,8 +46,8 @@ crate-type = ["staticlib", "rlib"]
 # 而这里用到的 ValueEnum / safety::Interactive 是 0.3.0 才有的，所以钉死 git rev。
 # 本地开发想改 lilyco 源码时，临时换回 path 依赖即可（改完别提交）。
 lilyco = { git = "https://github.com/lilyco-42/lilyco", rev = "3f5ce094a893bd22debb435994e8c885a00e1571" }
-# 自更新基础件（检查更新）。来自同一仓库的 feat/lilyco-update 分支。
-lilyco-update = { git = "https://github.com/lilyco-42/lilyco", rev = "8066f9b" }
+# 自更新基础件（检查更新）。lilyco 仓 main 上已合并的 lilyco-update。
+lilyco-update = { git = "https://github.com/lilyco-42/lilyco", rev = "0b93e8a" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 阅读器内核（桌面宿主把它的路由并进本机 axum；http+sqlite 两个 feature 都开）
