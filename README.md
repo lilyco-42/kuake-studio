@@ -6,6 +6,18 @@
 网盘操作默认走**内置自研夸克 API**（`src/quark.rs`，reqwest 直连官方 HTTP 接口）；
 设 `KUAKE_STUDIO_BACKEND=cli` 才回退到本机 `kuake` CLI 子进程。
 
+## Project Snapshot · 项目速览
+
+| Item | Details |
+|---|---|
+| One-line intro (EN) | Cross-platform Quark cloud-drive desktop client and Android APK in Rust, with a shadcn/ui web frontend, native Quark API backend, CLI/MCP modes, and iOS/OpenHarmony native libraries. |
+| 一句话简介 | Rust 编写的夸克网盘跨平台客户端：Windows / Linux / macOS 安装包 + Android APK + iOS / 鸿蒙原生库，shadcn/ui 界面，内置原生夸克 API 后端。 |
+| Public evidence (2026-12-25) | **5★ · 1 fork · 26 releases · 218 release assets · 906 total downloads** · MIT |
+| Screenshots / Demo | `screenshot-files.png`, `screenshot-login-qr.png`, `screenshot-upload-encrypt.png`, `screenshot-search.png`, `screenshot-recycle.png`, plus Wine validation screenshots (`screenshot-wine-*.png`). |
+| Role / 我的职责 | Creator and primary maintainer (`lilyco-42`): Rust backend, Axum local service, shadcn/ui frontend, native Quark API integration, six-platform release packaging and installers, and documentation (83 commits on the default branch; 15 merged PRs). |
+| External feedback / contributors | No external issues or external human PRs yet; GitHub API lists contributors as `lilyco-42` (83), `lilyco` (2), `lilyco42` (1). |
+| Install / use | See [跑起来](#跑起来) below: one-line install scripts for Linux/macOS/Windows, direct packages from [Releases](https://github.com/lilyco-42/kuake-studio/releases), or `./install.sh` / `run.bat` from source. |
+
 四个消费端平台发**可直接安装的包**：Windows / Linux / macOS 是桌面包（自带 axum + 浏览器），
 Android 是 **APK**（WebView 宿主 + 进程内 axum，双击图标即用）；
 iOS / 鸿蒙发**进程内 FFI 静态库**（宿主 App 自己链原生层 + WebView 渲染同一份 `dist/`）。
